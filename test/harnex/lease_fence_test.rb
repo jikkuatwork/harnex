@@ -139,6 +139,10 @@ class LeaseFenceTest < Minitest::Test
     [["--dir", @repo], ["--model", "test/model", "repo"]].each do |agent_args|
       assert_refused cli("run", "opencode", "--cwd", @tmp, "--root", @tmp, "--", *agent_args, cwd: caller)
     end
+    sibling = File.join(@tmp, "sibling")
+    git("worktree", "add", "-qb", "sibling", sibling)
+    executable = File.join(@tmp, "bin", "opencode")
+    assert_refused cli("run", executable, "--tmux", "--cwd", sibling, "--", @repo, cwd: sibling)
     assert_no_launch
   end
 

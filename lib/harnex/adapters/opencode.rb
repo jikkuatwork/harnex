@@ -6,8 +6,8 @@ module Harnex
       SUBMIT_DELAY_PER_KB_MS = 50
       EXIT_SIGNAL_DELAY_MS = 100
 
-      def initialize(extra_args = [])
-        super("opencode", extra_args)
+      def initialize(extra_args = [], executable: "opencode")
+        super("opencode", extra_args, executable: executable)
         @screen_seen = false
       end
 
@@ -16,7 +16,7 @@ module Harnex
       end
 
       def base_command
-        ["opencode"]
+        [@executable]
       end
 
       def infer_repo_path(argv)

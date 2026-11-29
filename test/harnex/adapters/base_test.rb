@@ -37,6 +37,17 @@ class BaseAdapterContractTest < Minitest::Test
     end
   end
 
+  def test_build_selects_known_adapters_by_basename_without_replacing_the_executable
+    %w[claude opencode pi].each do |name|
+      executable = "/custom/bin/#{name}"
+      adapter = Harnex::Adapters.build(executable)
+      named = Harnex::Adapters.build(name)
+      assert_instance_of named.class, adapter
+      assert_equal name, adapter.key
+      assert_equal [executable, *named.base_command.drop(1)], adapter.base_command
+    end
+  end
+
   def test_base_inject_exit_writes_default_sequence_without_sleep_when_delay_zero
     writer = RecordingWriter.new
     adapter = Harnex::Adapters::Base.new("test")

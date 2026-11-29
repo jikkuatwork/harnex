@@ -19,8 +19,9 @@ module Harnex
 
       attr_reader :key
 
-      def initialize(key, extra_args = [])
+      def initialize(key, extra_args = [], executable: key)
         @key = key
+        @executable = executable
         @extra_args = extra_args.dup
       end
 
