@@ -1,7 +1,26 @@
 module Harnex
   class CLI
-    def initialize(argv)
+    def self.main(argv, resuming_lane: false)
+      new(argv, resuming_lane: resuming_lane).run
+    rescue Leases::Refused => e
+      # A refused launch is a tool error, not a worker that ran and failed.
+      warn "harnex: #{e.message}"
+      2
+    rescue OptionParser::ParseError => e
+      trace = ENV["HARNEX_TRACE"] == "1"
+      warn "harnex: #{e.message}"
+      warn "Try: harnex --help" unless trace
+      warn e.backtrace.join("\n") if trace
+      2
+    rescue StandardError => e
+      warn "harnex: #{e.message}"
+      warn e.backtrace.join("\n") if ENV["HARNEX_TRACE"] == "1"
+      1
+    end
+
+    def initialize(argv, resuming_lane: false)
       @argv = argv.dup
+      @resuming_lane = resuming_lane
     end
 
     def run
@@ -10,7 +29,7 @@ module Harnex
         puts usage
         0
       when "run"
-        Runner.new(@argv.drop(1)).run
+        Runner.new(@argv.drop(1), resuming_lane: @resuming_lane).run
       when "send"
         Sender.new(@argv.drop(1)).run
       when "wait"

@@ -178,8 +178,16 @@ module Harnex
       TEXT
     end
 
-    def initialize(argv)
+    # `reply` may resume an existing Pi lane after the worker has exited.
+    # Keep that exception internal: no `run` flag or env var skips the fence.
+    def self.resume_command
+      [Gem.ruby, "-r", File.expand_path("../../harnex", __dir__), "-e",
+       "exit Harnex::CLI.main(ARGV, resuming_lane: true)", "--"]
+    end
+
+    def initialize(argv, resuming_lane: false)
       @argv = argv.dup
+      @resuming_lane = resuming_lane
       @launch_cwd = Dir.pwd
       @options = {
         id: nil,
@@ -242,6 +250,7 @@ module Harnex
       validate_required_attribution!
 
       repo_root = resolve_run_root(cli_name, child_args)
+      check_checkout_lease!(cli_name, child_args, repo_root) unless @resuming_lane
       validate_repo_phase_policy!(repo_root)
       @options[:artifact_report] = resolve_artifact_report(repo_root)
       @options[:id] ||= Harnex.generate_id(repo_root)
@@ -298,7 +307,11 @@ module Harnex
       harnex_bin = File.expand_path("../../../bin/harnex", __dir__)
       # The owner was resolved here, before tmux; the inner runner must not
       # adopt an ambient id from the tmux server's (possibly stale) env.
-      tmux_cmd = ["env", "HARNEX_OWNER_RESOLVED=1", harnex_bin, "run", cli_name]
+      lease_env = @lease_env || {}
+      unset = lease_env.filter_map { |name, value| ["-u", name] if value.nil? }.flatten
+      set = lease_env.filter_map { |name, value| "#{name}=#{value}" if value }
+      command = @resuming_lane ? self.class.resume_command : [harnex_bin]
+      tmux_cmd = ["env", *unset, "HARNEX_OWNER_RESOLVED=1", *set, *command, "run", cli_name]
       tmux_cmd += ["--id", @options[:id]]
       tmux_cmd += ["--description", @options[:description]] if @options[:description]
       tmux_cmd += ["--host", @options[:host]]
@@ -475,6 +488,16 @@ module Harnex
             "is still running (pid #{live['pid']}, started #{live['started_at']}). " \
             "Wait for it (harnex wait --id #{parent_id} --until done), stop it, " \
             "or pass --allow-live-parent for intentional parallelism."
+    end
+
+    def check_checkout_lease!(cli_name, child_args, repo_root)
+      pane_cwd = @options[:cwd] || @launch_cwd
+      worker_cwd = session_child_cwd
+      worker_cwd ||= repo_root if Harnex.build_adapter(cli_name, child_args).transport == :stdio_jsonl_rpc
+      paths = [pane_cwd, worker_cwd].compact.uniq
+      @lease_env = Leases.check!(*paths, repo: repo_root)
+    rescue Config::ConfigError => e
+      raise OptionParser::InvalidOption, "harnex run: invalid config #{e.message}"
     end
 
     def validate_repo_phase_policy!(repo_root)

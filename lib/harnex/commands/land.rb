@@ -50,6 +50,10 @@ module Harnex
         @out.puts "no finished worktree lanes to land (see `harnex lanes`)"
         return 0
       end
+      unless @discard
+        targets = lanes.filter_map { |lane| lane["repo_root"] if lane["branch"] && Lanes.open?(lane) }
+        Leases.check!(*targets, exact: true)
+      end
       lanes.map { |lane| @discard ? discard(lane) : land(lane) }.max
     end
 

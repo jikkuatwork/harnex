@@ -149,6 +149,30 @@ class ConfigTest < Minitest::Test
     end
   end
 
+  def test_load_repo_accepts_lease_entries
+    with_git_repo do |repo|
+      entries = [{ "file" => "runner.lease", "exempt_env" => "_RUNNER_2" }, { "file" => "other.json" }]
+      write_repo_config(repo, leases: entries)
+      assert_equal entries, Harnex::Config.load_repo(repo).leases
+      write_repo_config(repo, leases: [])
+      assert_empty Harnex::Config.load_repo(repo).leases
+    end
+  end
+
+  def test_load_repo_rejects_invalid_lease_entries
+    with_git_repo do |repo|
+      invalid = [nil, {}, ["lease.json"], [{}]]
+      invalid.concat([nil, 1, "", ".", "..", "sub/lease.json", "/lease.json", "nul\0byte"].map { |file| [{ file: file }] })
+      invalid.concat([nil, "", 1, "lowercase", "9NAME", "A-B"].map { |env| [{ file: "lease.json", exempt_env: env }] })
+      invalid << [{ file: "lease.json", unexpected: true }]
+      invalid.each do |leases|
+        write_repo_config(repo, leases: leases)
+        error = assert_raises(Harnex::Config::ConfigError, leases.inspect) { Harnex::Config.load_repo(repo) }
+        assert_includes error.message, "$.leases"
+      end
+    end
+  end
+
   private
 
   def with_git_repo

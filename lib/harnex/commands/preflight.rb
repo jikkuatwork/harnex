@@ -123,6 +123,7 @@ module Harnex
       started = monotonic
       cwd = File.expand_path(@options[:cwd] || Dir.pwd)
       raise OptionParser::InvalidArgument, "--cwd #{cwd} is not a directory" unless File.directory?(cwd)
+      Leases.check!(cwd)
 
       task_root = File.expand_path(@options[:task_root] || Dir.tmpdir)
       id = Harnex.normalize_id(@options[:id] || "pf-#{adapter.gsub(/[^a-z0-9]+/i, '-')}-#{SecureRandom.hex(3)}")

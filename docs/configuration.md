@@ -72,6 +72,46 @@ The allowlist must be an array of non-empty strings. Policy must be `warn` or
   each lane's recorded path and branch, so changing the templates does not
   strand lanes already started. See [Lanes](lanes.md).
 
+## Leases
+
+An unattended runner that owns a checkout can declare lease files in
+`.harnex/config.json`:
+
+```json
+{
+  "leases": [
+    {"file": "runner.lease", "exempt_env": "RUNNER_CHECKOUT"}
+  ]
+}
+```
+
+`file` is a plain filename (not a path, `.` or `..`). Harnex looks for it
+in the absolute Git common directory (`git rev-parse --git-common-dir`),
+which is shared by linked worktrees. Put the declaration in the main checkout
+so it also applies when launching from a linked worktree without its own
+config. `exempt_env` is optional and must match `[A-Z_][A-Z0-9_]*`.
+
+The holder writes a JSON object such as `{"checkout":"/path/to/checkout","pid":1234}`.
+`checkout` must be absolute. The lease is live while its positive integer PID
+exists (`kill(0, pid)`; permission denied still counts as live). If `pid` is
+omitted, the lease stays live until the file is removed. A missing file or a
+dead PID does not block anything. A present file that cannot be read or parsed
+as a valid lease blocks the main checkout instead and is reported as unreadable.
+
+While a lease is live, Harnex refuses `run`, `delegate`, and `ask` (including
+read-only asks) aimed at that checkout or a subdirectory. For a worktree lane,
+the computed worktree path is what matters, including any `lanes.worktree_path`
+template. `land` is refused if its merge target is the leased checkout.
+Harnex checks both lexical paths and symlink-resolved paths before creating a
+worktree, branch, or pane, or starting a merge. CLI and MCP calls use the same
+checks. Follow-ups (`reply`, `send`), inspection, stopping, and `discard`
+are unchanged.
+
+When the configured environment variable resolves to the leased checkout
+itself (not a subdirectory), Harnex allows the holder's call. Harnex only
+checks leases; the holder is responsible for creating, updating, and removing
+the file. Without a `leases` declaration, there is no fence.
+
 ## Events, output, and receipt retention
 
 Per-session event JSONL, output transcripts, and generated proof receipts live

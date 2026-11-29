@@ -519,8 +519,8 @@ module Harnex
     "#{repo_key(repo_root)}--#{slug}"
   end
 
-  def active_sessions(repo_root = nil, id: nil, cli: nil)
-    FileUtils.mkdir_p(SESSIONS_DIR)
+  def active_sessions(repo_root = nil, id: nil, cli: nil, prune: true)
+    FileUtils.mkdir_p(SESSIONS_DIR) if prune
     pattern =
       if repo_root
         File.join(SESSIONS_DIR, "#{repo_key(repo_root)}--*.json")
@@ -540,11 +540,11 @@ module Harnex
 
         session
       else
-        FileUtils.rm_f(path)
+        FileUtils.rm_f(path) if prune
         nil
       end
     rescue JSON::ParserError
-      FileUtils.rm_f(path)
+      FileUtils.rm_f(path) if prune
       nil
     rescue Errno::ENOENT
       # A peer session finalized between the glob and the read. Treat it as
@@ -569,8 +569,8 @@ module Harnex
     false
   end
 
-  def read_registry(repo_root, id = DEFAULT_ID, cli: nil)
-    sessions = active_sessions(repo_root, id: id, cli: cli)
+  def read_registry(repo_root, id = DEFAULT_ID, cli: nil, prune: true)
+    sessions = active_sessions(repo_root, id: id, cli: cli, prune: prune)
     return nil unless sessions.length == 1
 
     sessions.first

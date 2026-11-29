@@ -1,6 +1,6 @@
 # Harnex State
 
-Updated: 2026-11-21 | 02:12 AM | +0800
+Updated: 2026-11-29 | 05:43 PM | +0800
 
 Thin session handoff. History: `CHANGELOG.md`; release evidence:
 `koder/releases/`; implementation detail: linked issues/plans.
@@ -48,6 +48,9 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 - #86 slices 1–2 are done; slice 3's capacity fallback is still open.
 
 ## Present
+
+- **#103 implemented on `lease-fence`, not released.** Checkout leases fence
+  new CLI/MCP launches and land. See [issue #103](issues/103_lease_fence.md).
 
 - **macOS works from 0.30.2** (#99). The suite still has 19 macOS-only failures, all
   test portability (`/var` vs `/private/var`, `/proc`): #100.

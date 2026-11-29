@@ -90,10 +90,17 @@ module Harnex
       root = Lanes.main_root(workdir)
       raise OptionParser::InvalidArgument, "--worktree needs a git repository (#{workdir} is not in one)" if @options[:worktree] && root.nil?
 
-      refuse_nested_worktree!(root, workdir) if @options[:worktree]
+      if @options[:worktree]
+        name = Lanes.validate_name!(@options[:worktree])
+        layout = Lanes.worktree_layout(root, name)
+        Leases.check!(layout.first, repo: root)
+        refuse_nested_worktree!(root, workdir)
+      else
+        Leases.check!(workdir, repo: root)
+      end
       Lanes.sweep_merged(root)
       root ||= workdir
-      name = Lanes.validate_name!(@options[:worktree] || @options[:name] || Lanes.generate_name(root, task, cwd: workdir))
+      name ||= Lanes.validate_name!(@options[:name] || Lanes.generate_name(root, task, cwd: workdir))
       ensure_free!(root, name)
       lane = {
         "name" => name, "kind" => "delegate", "repo_root" => root, "run_root" => root, "cwd" => workdir,
@@ -102,7 +109,7 @@ module Harnex
       }
       if @options[:worktree]
         warn_uncommitted(root)
-        lane["worktree"], lane["branch"], lane["base_sha"] = Lanes.create_worktree(root, name)
+        lane["worktree"], lane["branch"], lane["base_sha"] = Lanes.create_worktree(root, name, layout: layout)
         lane["cwd"] = lane["worktree"]
       else
         Harnex.ensure_git_excluded(root) if Lanes.main_root(workdir)

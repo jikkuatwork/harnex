@@ -97,6 +97,7 @@ module Harnex
     # Each ask is a lane (#87), so `harnex result ID` keeps waiting on it and
     # `harnex reply ID "..."` follows up with the worker's context.
     def ask_once(question, model, id)
+      Leases.check!(File.expand_path(@options[:cwd] || Dir.pwd))
       id ||= "pi-ask-#{SecureRandom.hex(2)}"
       lane = register_lane(id, model)
       stdout, status = launch(question, model, id)

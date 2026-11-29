@@ -43,6 +43,10 @@ module Harnex
       def lanes
         data.is_a?(Hash) ? data["lanes"] : nil
       end
+
+      def leases
+        data.is_a?(Hash) ? data["leases"] : nil
+      end
     end
 
     module_function
@@ -52,11 +56,25 @@ module Harnex
       return RepoConfig.new(root: nil, path: nil, data: {}) unless root
 
       path = File.join(root, CONFIG_RELATIVE_PATH)
-      return RepoConfig.new(root: root, path: path, data: {}) unless File.file?(path)
-
-      parsed = JSON.parse(File.read(path))
+      parsed = read_document(path)
       validate_document!(parsed, path)
       RepoConfig.new(root: root, path: path, data: parsed)
+    end
+
+    # Lease discovery may look in a different checkout from the command's
+    # dispatch root. Do not apply unrelated phase/retention policy from it.
+    def leases_at(root)
+      path = File.join(root, CONFIG_RELATIVE_PATH)
+      document = read_document(path)
+      return [] unless document.is_a?(Hash) && document.key?("leases")
+
+      leases = document.fetch("leases")
+      validate_leases!(leases, path)
+      leases
+    end
+
+    def read_document(path)
+      File.file?(path) ? JSON.parse(File.read(path)) : {}
     rescue JSON::ParserError => e
       raise ConfigError, "#{path}: malformed JSON: #{e.message}"
     end
@@ -69,6 +87,30 @@ module Harnex
       validate_phase!(document["phase"], path) if document.key?("phase")
       validate_retention!(document["retention"], path) if document.key?("retention")
       validate_lanes!(document["lanes"], path) if document.key?("lanes")
+      validate_leases!(document["leases"], path) if document.key?("leases")
+    end
+
+    def validate_leases!(leases, path)
+      raise ConfigError, "#{path}: $.leases must be an array" unless leases.is_a?(Array)
+
+      leases.each_with_index do |entry, index|
+        label = "#{path}: $.leases[#{index}]"
+        raise ConfigError, "#{label} must be an object" unless entry.is_a?(Hash)
+        unless (entry.keys - %w[file exempt_env]).empty?
+          raise ConfigError, "#{label} supports only file and exempt_env"
+        end
+
+        file = entry["file"]
+        unless file.is_a?(String) && file.valid_encoding? && !file.empty? && !%w[. ..].include?(file) && !file.match?(/[\/\x00]/)
+          raise ConfigError, "#{label}.file must be a plain file name"
+        end
+        next unless entry.key?("exempt_env")
+
+        env = entry["exempt_env"]
+        next if env.is_a?(String) && env.ascii_only? && env.match?(/\A[A-Z_][A-Z0-9_]*\z/)
+
+        raise ConfigError, "#{label}.exempt_env must match [A-Z_][A-Z0-9_]*"
+      end
     end
 
     # #90: where worktree lanes live and what their branches are called,

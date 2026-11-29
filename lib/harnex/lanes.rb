@@ -134,7 +134,7 @@ module Harnex
       base = ([prefix] + name_words(root, task, cwd)).join("-")[0, 40].sub(/[-_.]+\z/, "")
       name = base
       index = 2
-      while open?(load(root, name)) || holder(name) || Harnex.read_registry(root, name)
+      while open?(load(root, name)) || holder(name) || Harnex.read_registry(root, name, prune: false)
         name = "#{base}-#{index}"
         index += 1
       end
@@ -151,7 +151,9 @@ module Harnex
     end
 
     def live?(lane)
-      registry = Harnex.read_registry(lane["run_root"], lane["name"])
+      # Discovery (MCP naming/progress, land resolution) can run before a
+      # launch or merge is admitted. It must not create/prune state.
+      registry = Harnex.read_registry(lane["run_root"], lane["name"], prune: false)
       !registry.nil? && Harnex.alive_pid?(registry["pid"])
     end
 
@@ -307,9 +309,9 @@ module Harnex
       raise OptionParser::InvalidArgument, "invalid config #{e.message}"
     end
 
-    def create_worktree(root, name)
+    def create_worktree(root, name, layout: worktree_layout(root, name))
       Harnex.ensure_git_excluded(root)
-      worktree, branch = worktree_layout(root, name)
+      worktree, branch = layout
       _out, _err, valid = git(root, "check-ref-format", "--branch", branch)
       raise OptionParser::InvalidArgument, "lanes.branch gives #{branch.inspect}, which is not a valid branch name" unless valid
 

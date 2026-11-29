@@ -27,6 +27,7 @@ module Harnex
       @out = out
       @err = err
       @harnex_command = harnex_command || [Gem.ruby, File.expand_path("../../../bin/harnex", __dir__)]
+      @resume_command = harnex_command || Runner.resume_command
       @options = { model: nil, wait: true, timeout: Lanes::DEFAULT_TIMEOUT, json: false, help: false }
     end
 
@@ -81,7 +82,7 @@ module Harnex
       unless lane["agent_session_id"]
         @err.puts("harnex reply: no Pi session recorded for #{lane['name']}; the worker starts without its earlier context")
       end
-      Lanes.launch(lane, @harnex_command, context_args: ["--context", message], child_args: child_args,
+      Lanes.launch(lane, @resume_command, context_args: ["--context", message], child_args: child_args,
                                           wait: @options[:wait], timeout: @options[:timeout])
     end
 
