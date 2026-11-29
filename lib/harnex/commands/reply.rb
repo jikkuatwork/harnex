@@ -75,7 +75,7 @@ module Harnex
     end
 
     def relaunch(lane, message)
-      Leases.with_admission(lane["worktree"] || lane.fetch("cwd"), repo: lane["repo_root"]) do |admission|
+      Leases.with_admission(lane["worktree"] || lane.fetch("cwd"), repo: lane.values_at("repo_root", "run_root")) do |admission|
         child_args = []
         child_args += ["--session", lane["agent_session_id"]] if lane["agent_session_id"]
         child_args += ["--tools", Ask::READ_ONLY_TOOLS] if lane["read_only"]

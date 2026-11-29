@@ -8,9 +8,33 @@ module Harnex
     class Admission
       attr_reader :exempt_names
 
-      def initialize
+      def initialize(paths)
+        # Take one physical snapshot per input. Use it for both the fence and
+        # the operation, rather than resolving a mutable alias a second time.
+        @paths = paths.compact.uniq.to_h do |path|
+          physical = Leases.physical_path(path)
+          raise Refused, "refused: cannot resolve directory #{Leases.one_line(path)}" unless physical
+
+          [path, physical]
+        end
         @exempt_names = []
         @locks = {}
+      end
+
+      def physical(path)
+        @paths.fetch(path) do
+          return path if @paths.value?(path)
+
+          raise KeyError, "directory was not admitted: #{path.inspect}"
+        end
+      end
+
+      def path_forms(path)
+        [File.expand_path(path), physical(path)].uniq
+      end
+
+      def locked?
+        !@locks.empty?
       end
 
       def lock!(path, checkout)
@@ -95,11 +119,14 @@ module Harnex
     # [merge target, lane worktree]; only a merge into the holder's own
     # checkout (not into a nested repo or out of the holder's tree) is exempt.
     def admit!(*targets, repo: nil, merges: [])
-      launches = targets.flat_map { |path| path_forms(path) }.uniq
-      lands = merges.map { |root, worktree| [path_forms(root), worktree ? path_forms(worktree) : []] }
+      contexts = Array(repo).compact
+      admission = Admission.new(targets + merges.flatten + contexts)
+      launches = targets.flat_map { |path| admission.path_forms(path) }.uniq
+      lands = merges.map do |root, worktree|
+        [admission.path_forms(root), worktree ? admission.path_forms(worktree) : []]
+      end
       candidates = (launches + lands.flatten).uniq
-      context = candidates + (repo ? path_forms(repo) : [])
-      admission = Admission.new
+      context = candidates + contexts.flat_map { |path| admission.path_forms(path) }
       repos = repositories(context)
       declarations = repos.keys.to_h { |root| [root, Config.leases_at(root)] }
       repos.each do |root, (common, main)|
@@ -121,24 +148,21 @@ module Harnex
             # make that sibling another implicit scope for the same lock.
             main_declared = declarations.fetch(main).any? { |other| other["file"] == name && other["lock"] == lock }
             scope = hint ? hint.fetch("checkout") : (main_declared ? main : root)
-            if inside?(candidates, path_forms(scope))
+            scope_forms = path_forms(scope)
+            if inside?(candidates, scope_forms)
+              # The holder already holds LOCK_EX. Skip this lock only if a
+              # live lease actually exempts every operation that touches it.
+              next if hint && !blocks?(entry, scope_forms, launches, lands) && live?(hint)
+
               admission.lock!(File.join(common, lock), one_line(scope))
             end
           end
 
           document, unreadable = read_lease(path, main)
-          next unless document
-          next if document.key?("pid") && !alive?(document.fetch("pid"))
+          next unless document && live?(document)
 
           checkout = document.fetch("checkout")
-          forms = path_forms(checkout)
-          env_name = entry["exempt_env"]
-          value = env_name && ENV[env_name]
-          exempt = value && !value.empty? && (path_forms(value) & forms).any?
-          blocked_land = lands.any? do |merge, worktree|
-            (inside?(merge, forms) || inside?(worktree, forms)) && !(exempt && (merge & forms).any?)
-          end
-          next unless inside?(launches, forms) || blocked_land
+          next unless blocks?(entry, path_forms(checkout), launches, lands)
 
           name += " is unreadable" if unreadable
           raise Refused, "refused: #{one_line(checkout)} is leased (#{one_line(name)}); " \
@@ -175,6 +199,21 @@ module Harnex
       [{ "checkout" => main }, true]
     end
 
+    def blocks?(entry, forms, launches, lands)
+      return true if inside?(launches, forms)
+
+      name = entry["exempt_env"]
+      value = name && ENV[name]
+      exempt = value && !value.empty? && (path_forms(value) & forms).any?
+      lands.any? do |merge, worktree|
+        (inside?(merge, forms) || inside?(worktree, forms)) && !(exempt && (merge & forms).any?)
+      end
+    end
+
+    def live?(document)
+      !document.key?("pid") || alive?(document.fetch("pid"))
+    end
+
     def alive?(pid)
       Process.kill(0, pid)
       true
@@ -201,19 +240,19 @@ module Harnex
         end
         enclosing
       end
-      roots.map! { |root| File.realpath(root) }
-      roots.uniq.each_with_object({}) do |root, repos|
+      roots = roots.map { |root| File.realpath(root) }.uniq
+      roots.each_with_object({}) do |root, repos|
         next if repos.key?(root)
 
         common = Lanes.common_dir(root)
-        # Git can walk upward after metadata goes missing. That is not a
-        # common directory for this configured checkout.
-        if common && !File.exist?(File.join(root, ".git")) && Lanes.toplevel(root) != root
-          common = nil
-        end
+        # An invalid .git (including an empty directory) can send Git up to a
+        # parent repo. Check the boundary even if a marker was present.
+        top = Lanes.toplevel(root) if common
+        common = nil unless top && physical_path(top) == root
         main = Lanes.main_root(root, common: common) || root
+        main = File.realpath(main)
         repos[root] = [common, main]
-        repos[main] ||= [common, main]
+        roots << main unless repos.key?(main)
       end
     end
 
@@ -230,7 +269,10 @@ module Harnex
     def physical_path(path)
       File.realpath(path)
     rescue Errno::ENOENT, Errno::ENOTDIR
-      # Resolve the existing prefix of a not-yet-created worktree.
+      # Resolve the existing prefix of a not-yet-created worktree, but do
+      # not preserve a dangling symlink that may later point anywhere.
+      return if File.symlink?(path)
+
       parent = File.dirname(path)
       base = physical_path(parent) unless parent == path
       File.join(base, File.basename(path)) if base

@@ -1,6 +1,6 @@
 # Harnex State
 
-Updated: 2026-11-29 | 06:06 PM | +0800
+Updated: 2026-11-29 | 06:18 PM | +0800
 
 Thin session handoff. History: `CHANGELOG.md`; release evidence:
 `koder/releases/`; implementation detail: linked issues/plans.
@@ -49,9 +49,9 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 
 ## Present
 
-- **#103 fix-forward on `lease-fence`, not released.** Launches and restarts
-  share lease admission; only `land` can be exempt. Optional shared locks
-  coordinate startup and merging with the holder. See [issue #103](issues/103_lease_fence.md).
+- **#103 second fix-forward on `lease-fence`, not released.** Exempt `land`
+  keeps the holder's lock; panes use admission handoff, and completion hooks
+  recheck leases when spawned. See [issue #103](issues/103_lease_fence.md).
 
 - **macOS works from 0.30.2** (#99). The suite still has 19 macOS-only failures, all
   test portability (`/var` vs `/private/var`, `/proc`): #100.

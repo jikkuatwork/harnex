@@ -160,7 +160,8 @@ module Harnex
       scratch = File.join(Dir.tmpdir, "harnex-preflight-commit-#{SecureRandom.hex(8)}")
       scratch_created = false
       base = nil
-      probe = run_probe(adapter, child_args, id: id, cwd: scratch, task_root: task_root, commit: true) do
+      probe = run_probe(adapter, child_args, id: id, cwd: scratch, task_root: task_root, commit: true) do |physical_cwd|
+        scratch = physical_cwd
         Dir.mkdir(scratch, 0o700)
         scratch_created = true
         git(scratch, "init", "-q")
@@ -187,10 +188,15 @@ module Harnex
     end
 
     def run_probe(adapter, child_args, id:, cwd:, task_root:, commit:)
-      project = Harnex.build_adapter(adapter, child_args).project_path(child_args)
-      targets = project ? [cwd, File.expand_path(project, cwd)] : [cwd]
-      admission = Leases.admit!(*targets, task_root)
-      yield if block_given?
+      launcher = Harnex.build_adapter(adapter, child_args)
+      project = launcher.project_path(child_args)
+      project_cwd = File.expand_path(project, cwd) if project
+      targets = [cwd, task_root, project_cwd].compact
+      admission = Leases.admit!(*targets)
+      cwd = admission.physical(cwd)
+      task_root = admission.physical(task_root)
+      child_args = launcher.bind_project_path(child_args, admission.physical(project_cwd)) if project_cwd
+      yield cwd if block_given?
       token = "harnex-preflight-token-#{SecureRandom.hex(6)}"
       gate = "echo harnex-preflight-#{SecureRandom.hex(4)}"
       task_path = File.join(task_root, "harnex-preflight-#{id}.md")

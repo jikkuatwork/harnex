@@ -100,7 +100,9 @@ module Harnex
         name = Lanes.validate_name!(@options[:worktree])
         layout = Lanes.worktree_layout(root, name)
       end
-      @admission = Leases.admit!(layout ? layout.first : workdir, repo: root || workdir)
+      @admission = Leases.admit!(layout ? layout.first : workdir, repo: [root, workdir])
+      workdir = @admission.physical(workdir)
+      root = @admission.physical(root) if root
       refuse_nested_worktree!(root, workdir) if layout
       Lanes.sweep_merged(root)
       root ||= workdir
@@ -113,7 +115,7 @@ module Harnex
       }
       if @options[:worktree]
         warn_uncommitted(root)
-        lane["worktree"], lane["branch"], lane["base_sha"] = Lanes.create_worktree(root, name, layout: layout)
+        lane["worktree"], lane["branch"], lane["base_sha"] = Lanes.create_worktree(root, name, layout: layout, admission: @admission)
         lane["cwd"] = lane["worktree"]
       else
         Harnex.ensure_git_excluded(root) if Lanes.main_root(workdir)

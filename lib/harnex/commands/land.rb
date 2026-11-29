@@ -55,7 +55,7 @@ module Harnex
       targets = lanes.filter_map do |lane|
         [lane.fetch("repo_root"), lane["worktree"]] if lane["branch"] && Lanes.open?(lane)
       end
-      Leases.with_admission(merges: targets) { lanes.map { |lane| land(lane) }.max }
+      Leases.with_admission(merges: targets) { |admission| lanes.map { |lane| land(lane, admission) }.max }
     end
 
     private
@@ -72,21 +72,23 @@ module Harnex
       @discard ? "discard" : "land"
     end
 
-    def land(lane)
+    def land(lane, admission)
       name = lane["name"]
       return say(lane, "already landed") if lane["state"] == "landed"
       return refuse(lane, "it was discarded") if lane["state"] == "discarded"
       return refuse(lane, "it worked in place (no worktree); its changes are already in #{lane['cwd']}") unless lane["branch"]
       return refuse(lane, "it is still working; wait with `harnex result #{name}` or stop it with `harnex discard #{name}`") if Lanes.live?(lane)
 
-      root = lane["repo_root"]
+      root = admission.physical(lane.fetch("repo_root"))
+      worktree = admission.physical(lane["worktree"]) if lane["worktree"]
+      paths = lane.merge("repo_root" => root, "worktree" => worktree)
       if File.exist?(File.join(git_dir(root), "MERGE_HEAD"))
         conflicts = conflicted(root)
         return refuse(lane, "a merge is in progress in #{root}#{conflicts.empty? ? '' : " (conflicts: #{conflicts.join(', ')})"}; " \
                           "finish it with `git commit` (or `git merge --abort`), then run `harnex land #{name}` again")
       end
 
-      committed = commit_leftovers(lane)
+      committed = commit_leftovers(paths)
       target, = Lanes.git(root, "branch", "--show-current")
       _out, _err, merged = Lanes.git(root, "merge-base", "--is-ancestor", lane["branch"], "HEAD")
       unless merged
@@ -102,7 +104,7 @@ module Harnex
         end
       end
 
-      removed, err = Lanes.remove_worktree(lane)
+      removed, err = Lanes.remove_worktree(paths)
       return refuse(lane, "merged, but could not remove its worktree: #{err}") unless removed
 
       lane["state"] = "landed"

@@ -316,9 +316,10 @@ module Harnex
       raise OptionParser::InvalidArgument, "invalid config #{e.message}"
     end
 
-    def create_worktree(root, name, layout: worktree_layout(root, name))
+    def create_worktree(root, name, layout:, admission:)
+      path, branch = layout
+      worktree = admission.physical(path)
       Harnex.ensure_git_excluded(root)
-      worktree, branch = layout
       _out, _err, valid = git(root, "check-ref-format", "--branch", branch)
       raise OptionParser::InvalidArgument, "lanes.branch gives #{branch.inspect}, which is not a valid branch name" unless valid
 
@@ -446,8 +447,9 @@ module Harnex
 
       argv = harnex_command + ["run", "pi", "--id", lane["name"]]
       argv += detach ? ["--detach"] : ["--tmux", lane["name"]]
-      cwd = lane["worktree"] || lane["cwd"]
-      argv += ["--cwd", cwd, "--root", lane["run_root"], "--auto-stop", "--intent", lane["kind"],
+      cwd = admission.physical(lane["worktree"] || lane["cwd"])
+      root = admission.physical(lane["run_root"])
+      argv += ["--cwd", cwd, "--root", root, "--auto-stop", "--intent", lane["kind"],
                "--phase", lane["phase"] || lane["kind"]]
       argv += context_args
       argv += ["--model", lane["requested_model"]] if lane["requested_model"]

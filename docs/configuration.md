@@ -89,9 +89,9 @@ An unattended runner that owns a checkout can declare lease files in
 in the absolute Git common directory (`git rev-parse --git-common-dir`),
 which is shared by linked worktrees. Put the declaration in the main checkout
 so it also applies when launching from a linked worktree without its own
-config. If a configured checkout's Git common directory cannot be found,
-Harnex refuses rather than ignoring the lease. Caller Git environment
-redirects do not change which repository is checked.
+config. Harnex verifies that Git identifies the declaring checkout as its own
+toplevel; a missing or mismatched Git common directory causes a refusal.
+Caller Git environment redirects do not change which repository is checked.
 
 The holder writes a JSON object such as `{"checkout":"/path/to/checkout","pid":1234}`.
 `checkout` must be absolute. The lease is live while its positive integer PID
@@ -103,8 +103,12 @@ as a valid lease blocks the main checkout instead and is reported as unreadable.
 While a lease is live, Harnex refuses `run`, `delegate`, `ask` (including
 read-only asks), and `reply` that would restart a worker if their pane, worker,
 or adapter project directory is inside the leased checkout. For a worktree
-lane, this includes its computed location from `lanes.worktree_path`. Completion
-hooks run in the admitted worker directory, not the attribution root.
+lane, this includes its computed location from `lanes.worktree_path`. Harnex
+uses the admitted physical paths to create worktrees and start panes or
+workers, so retargeting the original symlink cannot move the operation.
+Completion hooks use the worker directory, not the attribution root, and
+are checked again immediately before spawning. A refused hook is skipped
+and logged without changing the worker's result.
 `land` checks both the merge checkout and the lane worktree where it may
 commit leftovers. The checks use lexical and symlink-resolved paths and
 run before lane state, worktrees, branches, panes, or merges are changed.
@@ -122,10 +126,13 @@ Optional `lock` is a second plain filename in the Git common directory. Use
 one stable lock file per protected checkout; neither side should remove or
 replace the lock file. The holder takes an exclusive `flock` **before** using
 the checkout or changing the lease. Harnex takes a non-blocking shared lock
-before checking the live lease and holds it through worker startup or the
-merge. Harnex refuses if the exclusive lock is held, even for an exempt `land`.
-The holder can release the exclusive lock and leave its live lease in place
-while using the `land` exemption. Child programs do not inherit lock handles.
+before checking the live lease and holds it through worker startup, hook
+spawn, or the merge. For tmux, the outer runner releases its lock once the
+pane's runner has checked admission itself or has exited; it does not wait
+for worker registration. Harnex refuses if the exclusive lock is held,
+except for the holder's exempt `land`, which uses the holder's existing
+exclusive lock and does not take a shared one. Child programs do not inherit
+lock handles.
 
 The lock covers the checkout containing the declaration if the lease file is
 absent. To lock a different checkout, declare the entry there or leave its

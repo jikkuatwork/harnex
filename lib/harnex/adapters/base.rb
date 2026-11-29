@@ -36,6 +36,10 @@ module Harnex
         nil
       end
 
+      def bind_project_path(argv, _physical_path)
+        argv
+      end
+
       # Vendor of the underlying agent — populates DISPATCH meta.agent_provider.
       # Subclasses override (claude → "anthropic").
       def provider

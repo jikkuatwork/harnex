@@ -46,6 +46,15 @@ class OpencodeAdapterTest < Minitest::Test
     assert_equal "/tmp/repo", @adapter.infer_repo_path(["/tmp/repo", "--print-logs"])
   end
 
+  def test_binding_project_path_preserves_the_option_and_other_arguments
+    args = ["--model", "test/model", "--dir=alias", "--print-logs"]
+    assert_equal "alias", @adapter.project_path(args)
+    assert_equal ["--model", "test/model", "--dir=/physical", "--print-logs"], @adapter.bind_project_path(args, "/physical")
+    assert_equal "--dir=alias", args[2]
+    assert_equal ["--dir", "/physical"], @adapter.bind_project_path(["--dir", "alias"], "/physical")
+    assert_equal ["--print-logs", "/physical"], @adapter.bind_project_path(["--print-logs", "alias"], "/physical")
+  end
+
   def test_infer_repo_path_defaults_to_pwd
     assert_equal Dir.pwd, @adapter.infer_repo_path([])
   end

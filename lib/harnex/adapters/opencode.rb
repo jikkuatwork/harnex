@@ -24,6 +24,19 @@ module Harnex
       end
 
       def project_path(argv)
+        arg = project_argument(argv)
+        argv[arg[0]].delete_prefix(arg[1]) if arg
+      end
+
+      def bind_project_path(argv, physical_path)
+        arg = project_argument(argv)
+        return argv unless arg
+
+        index, prefix = arg
+        argv.dup.tap { |bound| bound[index] = "#{prefix}#{physical_path}" }
+      end
+
+      def project_argument(argv)
         positional = nil
         index = 0
         while index < argv.length
@@ -31,19 +44,20 @@ module Harnex
           case arg
           when "--dir"
             next_value = argv[index + 1]
-            return next_value if next_value && !next_value.to_s.strip.empty?
+            return [index + 1, ""] if next_value && !next_value.to_s.strip.empty?
             break
-          when /\A--dir=(.+)\z/
-            return Regexp.last_match(1)
+          when /\A--dir=.+\z/
+            return [index, "--dir="]
           when *VALUE_OPTIONS
             index += 1
           else
-            positional ||= arg unless arg.start_with?("-")
+            positional ||= [index, ""] unless arg.start_with?("-")
           end
           index += 1
         end
         positional
       end
+      private :project_argument
 
       def input_state(screen_text)
         @screen_seen ||= !screen_text.to_s.empty?

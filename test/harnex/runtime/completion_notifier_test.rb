@@ -85,6 +85,39 @@ class CompletionNotifierTest < Minitest::Test
     stderr&.close
   end
 
+  def test_hook_is_refused_if_checkout_becomes_leased_after_registration
+    assert system("git", "init", "-q", @repo)
+    FileUtils.mkdir_p(File.join(@repo, ".harnex"))
+    File.write(File.join(@repo, ".harnex", "config.json"), JSON.generate(leases: [{ file: "runner.lease" }]))
+    launches = []
+    notifier = build_notifier(hook_command: "echo hook-should-not-run",
+                              spawn: ->(*args) { launches << args; 12345 }, detach: ->(_) {})
+    notifier.register!
+    File.write(File.join(@repo, ".git", "runner.lease"), JSON.generate(checkout: File.realpath(@repo)))
+
+    assert notifier.notify(**notification_args(outcome: "completed"))
+    assert_empty launches
+    assert_match(/completion hook .*refused: .* is leased \(runner\.lease\)/, @warnings.string)
+    assert_path_exists Harnex.completion_marker_path(@repo, @id, "completed")
+    assert_equal false, @events.last.last.fetch(:hook_launched)
+  end
+
+  def test_hook_holds_a_shared_lock_only_during_spawn
+    assert system("git", "init", "-q", @repo)
+    FileUtils.mkdir_p(File.join(@repo, ".harnex"))
+    File.write(File.join(@repo, ".harnex", "config.json"), JSON.generate(leases: [{ file: "runner.lease", lock: "runner.lock" }]))
+    lock = File.join(@repo, ".git", "runner.lock")
+    spawn = lambda do |*|
+      File.open(lock, "r+") { |probe| refute probe.flock(File::LOCK_EX | File::LOCK_NB) }
+      12_345
+    end
+    notifier = build_notifier(hook_command: "printf test", spawn: spawn, detach: ->(_) {})
+    notifier.register!
+    assert notifier.notify(**notification_args(outcome: "completed"))
+    assert_equal true, @events.last.last.fetch(:hook_launched)
+    File.open(lock, "r+") { |holder| assert holder.flock(File::LOCK_EX | File::LOCK_NB) }
+  end
+
   def test_marker_and_hook_failures_are_loud_but_do_not_change_outcome
     hook_calls = 0
     attrs = notification_args(outcome: "rejected").freeze

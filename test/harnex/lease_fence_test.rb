@@ -1,6 +1,7 @@
 require_relative "../test_helper"
 require "minitest/mock"
 require "open3"
+require "shellwords"
 require "stringio"
 
 class LeaseFenceTest < Minitest::Test
@@ -119,6 +120,18 @@ class LeaseFenceTest < Minitest::Test
     assert_no_launch
   end
 
+  def test_invalid_nested_git_directory_cannot_borrow_the_parent_common_directory
+    nested = File.join(@repo, "nested")
+    FileUtils.mkdir_p([File.join(nested, ".git"), File.join(nested, ".harnex")])
+    File.write(File.join(nested, ".harnex", "config.json"), JSON.generate(leases: [{ file: "nested.lease" }]))
+    assert_equal @repo, git("rev-parse", "--show-toplevel", dir: nested).chomp
+    out, err, status = cli("run", "pi", "--cwd", nested)
+    refute status.success?
+    assert_empty out
+    assert_match(/\Aharnex: refused: .*lease files cannot be located.*\n\z/, err)
+    assert_no_launch
+  end
+
   def test_adapter_project_dir_is_a_target_even_with_explicit_cwd_and_root
     lease(checkout: @repo)
     caller = File.join(@tmp, "caller")
@@ -159,6 +172,72 @@ class LeaseFenceTest < Minitest::Test
     assert_can_run(cwd: File.join(@tmp, "sibling"), root: @repo)
   ensure
     lane = Harnex::Lanes.load(@repo, "sibling")
+    Harnex::Lanes.forget(lane) if lane
+  end
+
+  def test_tmux_and_its_inner_worker_use_the_admitted_physical_cwd
+    lease(checkout: @repo)
+    safe = File.join(@tmp, "safe")
+    Dir.mkdir(safe)
+    cwd = File.join(@tmp, "alias")
+    File.symlink(safe, cwd)
+    runner = Harnex::Runner.new([Gem.ruby, "--tmux", "--cwd", cwd, "--root", @repo])
+    runner.define_singleton_method(:wait_for_registration) { |_| { "pid" => Process.pid, "port" => 43210 } }
+    runner.define_singleton_method(:annotate_tmux_registry) { |registry| registry }
+    called = false
+    launch = ->(*args) do
+      called = true
+      File.unlink(cwd)
+      File.symlink(@repo, cwd)
+      assert_equal safe, args.fetch(args.index("-c") + 1)
+      inner = Shellwords.split(args.last)
+      assert_equal safe, inner.fetch(inner.index("--cwd") + 1)
+      true
+    end
+    runner.stub(:system, launch) { capture_io { assert_equal 0, runner.run } }
+    assert called, "tmux was not reached"
+  end
+
+  def test_foreground_worker_uses_the_admitted_physical_cwd
+    lease(checkout: @repo)
+    safe = File.join(@tmp, "safe")
+    Dir.mkdir(safe)
+    cwd = File.join(@tmp, "alias")
+    File.symlink(safe, cwd)
+    marker = File.join(@tmp, "worker-cwd")
+    runner = Harnex::Runner.new([Gem.ruby, "--cwd", cwd, "--root", @repo, "--", "-e", "File.write(ARGV[0], Dir.pwd)", marker])
+    retarget = ->(_root) do
+      File.unlink(cwd)
+      File.symlink(@repo, cwd)
+    end
+    runner.stub(:validate_repo_phase_policy!, retarget) { capture_io { assert_equal 0, runner.run } }
+    assert_equal safe, File.read(marker)
+  end
+
+  def test_worktree_creation_uses_the_admitted_physical_destination
+    lease(checkout: @repo)
+    safe = File.join(@tmp, "safe")
+    Dir.mkdir(safe)
+    link = File.join(@tmp, "worktree-link")
+    File.symlink(safe, link)
+    config(leases: [{ file: File.basename(@lease) }], lanes: { worktree_path: "../worktree-link/{name}" })
+    probe = File.join(@tmp, "probe.rb")
+    File.write(probe, 'puts %q({"ok":true})')
+    original = Harnex::Lanes.method(:create_worktree)
+    retarget = ->(*args, **options) do
+      File.unlink(link)
+      File.symlink(@repo, link)
+      original.call(*args, **options)
+    end
+    err = StringIO.new
+    delegate = Harnex::Delegate.new(%W[--cwd #{@repo} --no-wait --worktree pinned Task],
+                                   out: StringIO.new, err: err, harnex_command: [Gem.ruby, probe])
+    code = Harnex::Lanes.stub(:create_worktree, retarget) { delegate.run }
+    assert_equal 0, code, err.string
+    assert_path_exists File.join(safe, "pinned", ".git")
+    refute_path_exists File.join(@repo, "pinned")
+  ensure
+    lane = Harnex::Lanes.load(@repo, "pinned")
     Harnex::Lanes.forget(lane) if lane
   end
 
@@ -281,6 +360,74 @@ class LeaseFenceTest < Minitest::Test
     assert_refused cli("land", "landing", cwd: side, env: { EXEMPT_ENV => side }), checkout: side
     assert_equal before, git("rev-parse", "HEAD", dir: side)
     assert_path_exists File.join(side, "uncommitted.txt")
+  end
+
+  def test_holder_can_land_while_its_exclusive_lock_refuses_other_callers
+    lock = configure_lock
+    side, = prepare_land(@repo)
+    lease(checkout: @repo, pid: Process.pid)
+    File.open(lock, "w") do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      out, err, status = cli("land", "landing", cwd: side)
+      assert_empty out
+      refute status.success?
+      assert_includes err, "#{@repo} is leased (lock #{File.basename(lock)} held)"
+      out, err, status = cli("land", "landing", cwd: side, env: { EXEMPT_ENV => @repo })
+      assert status.success?, out + err
+      assert_path_exists File.join(@repo, "uncommitted.txt")
+      refute_path_exists side
+    end
+  end
+
+  def test_dead_tmux_inner_releases_the_lock_before_registration_timeout
+    lock = configure_lock
+    File.write(File.join(@tmp, "bin", "tmux"), <<~SH)
+      #!/bin/sh
+      case "$1" in
+        new-window|new-session) echo created > '#{@tmux_log}'; echo %42 ;;
+        display-message) echo '%42 1' ;;
+        *) exit 1 ;;
+      esac
+    SH
+    argv = [*CLI, "run", Gem.ruby, "--tmux", "--timeout", "5", "--cwd", @repo]
+    Open3.popen3(@env, *argv, chdir: @tmp) do |stdin, _stdout, _stderr, _waiter|
+      stdin.close
+      assert eventually(3) { File.file?(@tmux_log) }, "pane was not created"
+      File.open(lock, "r+") do |holder|
+        assert eventually(1.5) { holder.flock(File::LOCK_EX | File::LOCK_NB) },
+               "outer runner kept the lock after the inner runner died"
+      end
+    end
+  end
+
+  def test_tmux_ack_releases_the_outer_lock_before_registration
+    lock = configure_lock
+    File.write(File.join(@tmp, "bin", "tmux"), <<~RUBY)
+      #!#{Gem.ruby}
+      require "shellwords"
+      case ARGV.first
+      when "new-window", "new-session"
+        assignment = Shellwords.split(ARGV.last).find { |arg| arg.start_with?("HARNEX_TMUX_ADMISSION_TOKEN=") }
+        File.write(#{@tmux_log.inspect}, assignment.split("=", 2).last)
+        puts "%42"
+      when "display-message"
+        puts "%42 0 " + File.read(#{@tmux_log.inspect})
+      else
+        exit 1
+      end
+    RUBY
+    argv = [*CLI, "run", Gem.ruby, "--tmux", "--timeout", "10", "--cwd", @repo]
+    Open3.popen3(@env, *argv, chdir: @tmp) do |stdin, _stdout, _stderr, waiter|
+      stdin.close
+      assert eventually(3) { File.file?(@tmux_log) }, "pane was not created"
+      File.open(lock, "r+") do |holder|
+        assert eventually(1.5) { holder.flock(File::LOCK_EX | File::LOCK_NB) },
+               "outer runner waited for a worker registry instead of the admission acknowledgment"
+      end
+      assert waiter.alive?, "runner should still be waiting for a fake registry"
+    ensure
+      Process.kill("TERM", waiter.pid) if waiter.alive?
+    end
   end
 
   def test_exclusive_holder_refuses_all_mutating_paths_but_not_a_sibling
@@ -417,6 +564,16 @@ class LeaseFenceTest < Minitest::Test
   end
 
   private
+
+  def eventually(seconds)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+    until yield
+      return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+      sleep 0.02
+    end
+    true
+  end
 
   def record_lane(lane)
     lane_file = File.join(@state, "lanes", File.basename(Harnex::Lanes.path(lane.fetch("repo_root"), lane.fetch("name"))))

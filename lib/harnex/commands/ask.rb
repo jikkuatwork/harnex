@@ -97,10 +97,12 @@ module Harnex
     # Each ask is a lane (#87), so `harnex result ID` keeps waiting on it and
     # `harnex reply ID "..."` follows up with the worker's context.
     def ask_once(question, model, id)
-      Leases.with_admission(File.expand_path(@options[:cwd] || Dir.pwd)) do |admission|
+      cwd = File.expand_path(@options[:cwd] || Dir.pwd)
+      Leases.with_admission(cwd) do |admission|
+        cwd = admission.physical(cwd)
         id ||= "pi-ask-#{SecureRandom.hex(2)}"
-        lane = register_lane(id, model)
-        stdout, status = launch(question, model, id, admission)
+        lane = register_lane(id, model, cwd)
+        stdout, status = launch(question, model, id, cwd, admission)
         result = parse_result(stdout)
         if !result.empty?
           Lanes.settle(lane, result["turn_result"] || {}, status.exitstatus)
@@ -112,23 +114,22 @@ module Harnex
       end
     end
 
-    def register_lane(id, model)
-      cwd = File.expand_path(@options[:cwd] || Dir.pwd)
+    def register_lane(id, model, cwd)
       if (other = Lanes.live_holder(id))
         raise OptionParser::InvalidArgument, "a worker named #{id} is working in #{other['repo_root']}; pick another --id"
       end
       Lanes.save(
-        "name" => id, "kind" => "ask", "repo_root" => Lanes.main_root(cwd) || cwd, "run_root" => run_root,
+        "name" => id, "kind" => "ask", "repo_root" => Lanes.main_root(cwd) || cwd, "run_root" => run_root(cwd),
         "cwd" => cwd, "read_only" => !@options[:write], "owner" => Harnex.ambient_owner_id,
         "requested_model" => model, "effort" => @options[:effort], "phase" => @options[:phase],
         "created_at" => Lanes.now, "launched_at" => Lanes.now, "state" => "running", "turns" => 0
       )
     end
 
-    def launch(question, model, id, admission)
+    def launch(question, model, id, cwd, admission)
       argv = @harnex_command + ["run", "pi", "--id", id]
       argv += @options[:detach] ? ["--detach"] : ["--tmux", id]
-      argv += ["--cwd", File.expand_path(@options[:cwd] || Dir.pwd)]
+      argv += ["--cwd", cwd]
       # A consult is not repository work: register and record it under a
       # harnex-owned root (not a git repo, so rows go to the global stream).
       argv += ["--root", ask_root] unless @options[:write]
@@ -180,10 +181,10 @@ module Harnex
 
     # The root `run` records under: ask_root for a consult, the work
     # directory for --write (run takes --cwd as the root when --root is absent).
-    def run_root
+    def run_root(cwd)
       return @options[:repo] if @options[:resume]
 
-      @options[:write] ? File.expand_path(@options[:cwd] || Dir.pwd) : ask_root
+      @options[:write] ? cwd : ask_root
     end
 
     def parse_result(stdout)

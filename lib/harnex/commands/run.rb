@@ -6,6 +6,9 @@ require "stringio"
 module Harnex
   class Runner
     DEFAULT_TIMEOUT = 5.0
+    TMUX_ADMISSION_TIMEOUT = 15.0
+    TMUX_ADMISSION_ENV = "HARNEX_TMUX_ADMISSION_TOKEN".freeze
+    TMUX_ADMISSION_OPTION = "@harnex_admission".freeze
     TELEMETRY_FLAGS = {
       "--project-id" => "project_id",
       "--queue-id" => "queue_id",
@@ -223,6 +226,7 @@ module Harnex
 
     def run
       launch_ack = Leases.take_admission_pipe
+      tmux_token = ENV.delete(TMUX_ADMISSION_ENV)
       cli_name, child_args = extract_wrapper_options(@argv)
       if @options[:help]
         puts self.class.usage
@@ -243,8 +247,10 @@ module Harnex
       validate_required_attribution!
 
       repo_root = resolve_run_root(cli_name, child_args)
-      check_checkout_lease!(cli_name, child_args, repo_root)
+      child_args = check_checkout_lease!(cli_name, child_args, repo_root)
+      repo_root = @lease_admission.physical(repo_root)
       launch_ack&.close
+      acknowledge_tmux_admission(tmux_token) if tmux_token
       validate_repo_phase_policy!(repo_root)
       @options[:artifact_report] = resolve_artifact_report(repo_root)
       @options[:id] ||= Harnex.generate_id(repo_root)
@@ -308,7 +314,9 @@ module Harnex
       names = @lease_admission&.exempt_names || []
       unset = names.flat_map { |name| ["-u", name] }
       owner = names.include?("HARNEX_OWNER_RESOLVED") ? [] : ["HARNEX_OWNER_RESOLVED=1"]
-      tmux_cmd = ["env", *unset, *owner, harnex_bin, "run", cli_name]
+      token = SecureRandom.hex(16) if @lease_admission&.locked?
+      handoff = token ? ["#{TMUX_ADMISSION_ENV}=#{token}"] : []
+      tmux_cmd = ["env", *unset, *owner, *handoff, harnex_bin, "run", cli_name]
       tmux_cmd += ["--id", @options[:id]]
       tmux_cmd += ["--description", @options[:description]] if @options[:description]
       tmux_cmd += ["--host", @options[:host]]
@@ -334,29 +342,30 @@ module Harnex
       tmux_cmd << "--allow-live-parent" if @options[:allow_live_parent]
       tmux_cmd += ["--artifact-report", @options[:artifact_report]] if @options[:artifact_report]
       tmux_cmd << "--require-artifact-report" if @options[:require_artifact_report]
-      tmux_cmd += ["--cwd", @options[:cwd]] if @options[:cwd]
-      tmux_cmd += ["--root", @options[:root]] if @options[:root]
+      # Pin the inner worker's cwd too. Preserve a distinct attribution root.
+      cwd = @worker_cwd || @options[:cwd]
+      tmux_cmd += ["--cwd", cwd] if cwd
+      tmux_cmd += ["--root", repo_root] if @options[:root] || (@worker_cwd && repo_root != cwd)
       tmux_cmd += ["--inbox-ttl", @options[:inbox_ttl].to_s]
       tmux_cmd += ["--"] + child_args unless child_args.empty?
 
       window_name = @options[:tmux_name] || @options[:id]
-      shell_cmd = tmux_cmd.map { |arg| Shellwords.shellescape(arg) }.join(" ")
+      shell_args = token ? ["exec", *tmux_cmd] : tmux_cmd
+      shell_cmd = shell_args.map { |arg| Shellwords.shellescape(arg) }.join(" ")
 
-      tmux_start_cwd = @options[:cwd] || @launch_cwd
-      started =
-        if ENV["TMUX"]
-          system("tmux", "new-window", "-c", tmux_start_cwd, "-n", window_name, "-d", shell_cmd)
-        else
-          system("tmux", "new-session", "-c", tmux_start_cwd, "-d", "-s", "harnex", "-n", window_name, shell_cmd)
-        end
+      tmux_start_cwd = @pane_cwd || @options[:cwd] || @launch_cwd
+      args = if ENV["TMUX"]
+               ["tmux", "new-window", "-c", tmux_start_cwd, "-n", window_name, "-d"]
+             else
+               ["tmux", "new-session", "-c", tmux_start_cwd, "-d", "-s", "harnex", "-n", window_name]
+             end
+      if token
+        start_tmux_with_admission(args, shell_cmd, token)
+      else
+        raise "tmux failed to start #{cli_name.inspect}" unless system(*args, shell_cmd)
+      end
 
-      raise "tmux failed to start #{cli_name.inspect}" unless started
-
-      # Keep the outer locks until the inner runner registers after spawning
-      # its worker. Otherwise a holder could slip in after pane creation but
-      # before the inner runner performs its own admission.
       registry = wait_for_registration(repo_root)
-      @lease_admission&.close
       return registration_timeout(@options[:id]) unless registry
       registry = annotate_tmux_registry(registry)
 
@@ -496,11 +505,15 @@ module Harnex
     def check_checkout_lease!(cli_name, child_args, repo_root)
       adapter = Harnex.build_adapter(cli_name, child_args)
       pane_cwd = @options[:cwd] || @launch_cwd
-      @worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
+      worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
       project = adapter.project_path(child_args)
-      project_cwd = project ? File.expand_path(project, @worker_cwd) : @worker_cwd
-      @lease_admission = Leases.admit!(pane_cwd, @worker_cwd, project_cwd, repo: repo_root)
-      @hook_cwd = Leases.physical_path(project_cwd) || project_cwd
+      project_cwd = project ? File.expand_path(project, worker_cwd) : worker_cwd
+      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, project_cwd, repo: repo_root)
+      @pane_cwd = @lease_admission.physical(pane_cwd)
+      @worker_cwd = @lease_admission.physical(worker_cwd)
+      @hook_cwd = @lease_admission.physical(project_cwd)
+      @history_cwd = @options[:root] ? @lease_admission.physical(repo_root) : @pane_cwd
+      project ? adapter.bind_project_path(child_args, @hook_cwd) : child_args
     rescue Config::ConfigError => e
       raise OptionParser::InvalidOption, "harnex run: invalid config #{e.message}"
     end
@@ -568,7 +581,7 @@ module Harnex
         on_done: @options[:on_done],
         max_runtime_s: @options[:max_runtime_s],
         launch_cwd: history_cwd,
-        child_cwd: session_child_cwd,
+        child_cwd: @worker_cwd || session_child_cwd,
         hook_cwd: @hook_cwd,
         unset_env: @lease_admission&.exempt_names || [],
         on_worker_spawn: @lease_admission && -> { @lease_admission.close }
@@ -587,7 +600,7 @@ module Harnex
     end
 
     def history_cwd
-      @options[:root] || @options[:cwd] || @launch_cwd
+      @history_cwd || @options[:root] || @options[:cwd] || @launch_cwd
     end
 
     def session_child_cwd
@@ -602,6 +615,48 @@ module Harnex
 
       context = "[harnex session id=#{@options[:id]}] #{@options[:context]}"
       child_args + [context]
+    end
+
+    # The tmux server cannot inherit a handoff pipe. Use a one-shot pane
+    # option, scoped to this exact pane and launch, instead. The inner runner
+    # publishes it only after acquiring its own locks; a dead/missing pane
+    # releases the outer locks even if no registry will ever be written.
+    def start_tmux_with_admission(args, shell_cmd, token)
+      out, err, status = Open3.capture3(*args, "-P", "-F", '#{pane_id}', shell_cmd)
+      pane = out.strip
+      unless status.success? && pane.match?(/\A%\d+\z/)
+        raise "tmux failed to create a pane for lease admission: #{err.strip}"
+      end
+
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TMUX_ADMISSION_TIMEOUT
+      loop do
+        info, status = Open3.capture2("tmux", "display-message", "-p", "-t", pane,
+                                      '#{pane_id} #{pane_dead} #{@harnex_admission}', err: File::NULL)
+        reported_pane, dead, acknowledgment = info.split
+        if status.success? && reported_pane == pane
+          return if acknowledgment == token
+          break if dead == "1"
+        else
+          break
+        end
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          system("tmux", "kill-pane", "-t", pane)
+          raise "tmux pane #{pane} did not complete lease admission"
+        end
+        sleep 0.05
+      end
+      raise "tmux pane #{pane} exited before lease admission"
+    ensure
+      @lease_admission.close
+    end
+
+    def acknowledge_tmux_admission(token)
+      pane = ENV["TMUX_PANE"]
+      return unless token.match?(/\A[0-9a-f]{32}\z/) && pane&.match?(/\A%\d+\z/)
+
+      unless system("tmux", "set-option", "-p", "-t", pane, TMUX_ADMISSION_OPTION, token)
+        raise "tmux pane #{pane} could not acknowledge lease admission"
+      end
     end
 
     def wait_for_registration(repo_root)

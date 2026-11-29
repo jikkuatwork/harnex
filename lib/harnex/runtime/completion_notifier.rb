@@ -187,11 +187,17 @@ module Harnex
         "HARNEX_END_SHA" => payload[:end_sha].to_s,
         "HARNEX_ELAPSED_S" => payload.fetch(:elapsed_s).to_s
       }
-      pid = @spawn.call(env.merge(@hook_env), @hook_command, {
-        chdir: @hook_cwd, in: File::NULL, out: @stderr, err: @stderr
-      })
+      pid = Leases.with_admission(@hook_cwd, repo: @repo_root) do |admission|
+        stripped = admission.exempt_names.to_h { |name| [name, nil] }
+        @spawn.call(env.merge(@hook_env).merge(stripped), @hook_command, {
+          chdir: admission.physical(@hook_cwd), in: File::NULL, out: @stderr, err: @stderr
+        })
+      end
       @detach.call(pid)
       true
+    rescue Leases::Refused => e
+      report_error("completion hook #{e.message}", "hook", e)
+      false
     rescue StandardError => e
       report_error("completion hook launch failed", "hook", e)
       false
