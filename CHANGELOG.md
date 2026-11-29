@@ -5,9 +5,10 @@
 ### Added
 
 - **Checkout leases** (#103): `.harnex/config.json` can declare Git-common-dir
-  lease files. CLI and MCP refuse new lanes and merges aimed at a live leased
-  checkout before creating a worktree, branch, or pane, with an optional
-  checkout-valued environment exemption for the holder.
+  leases and admission locks. CLI and MCP refuse launches, including worker
+  restarts, and merges that target a live leased checkout. Only `land` into
+  the holder's own checkout can use an optional environment exemption, which
+  is stripped from worker environments.
 
 ## [0.30.2] - 2026-11-21 | 02:00 AM | +0800
 

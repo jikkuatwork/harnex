@@ -1,7 +1,7 @@
 module Harnex
   class CLI
-    def self.main(argv, resuming_lane: false)
-      new(argv, resuming_lane: resuming_lane).run
+    def self.main(argv)
+      new(argv).run
     rescue Leases::Refused => e
       # A refused launch is a tool error, not a worker that ran and failed.
       warn "harnex: #{e.message}"
@@ -18,9 +18,8 @@ module Harnex
       1
     end
 
-    def initialize(argv, resuming_lane: false)
+    def initialize(argv)
       @argv = argv.dup
-      @resuming_lane = resuming_lane
     end
 
     def run
@@ -29,7 +28,7 @@ module Harnex
         puts usage
         0
       when "run"
-        Runner.new(@argv.drop(1), resuming_lane: @resuming_lane).run
+        Runner.new(@argv.drop(1)).run
       when "send"
         Sender.new(@argv.drop(1)).run
       when "wait"

@@ -114,7 +114,7 @@ module Harnex
                 :output_log_path, :events_log_path, :started_at, :ended_at, :exit_code, :term_signal,
                 :require_artifact_report
 
-    def initialize(adapter:, command:, repo_root:, host:, port: nil, id: DEFAULT_ID, watch: nil, description: nil, meta: nil, artifact_report_path: nil, require_artifact_report: false, inbox_ttl: Inbox::DEFAULT_TTL, auto_stop: false, on_done: nil, launch_cwd: nil, child_cwd: nil, completion_notifier: nil, max_runtime_s: nil)
+    def initialize(adapter:, command:, repo_root:, host:, port: nil, id: DEFAULT_ID, watch: nil, description: nil, meta: nil, artifact_report_path: nil, require_artifact_report: false, inbox_ttl: Inbox::DEFAULT_TTL, auto_stop: false, on_done: nil, launch_cwd: nil, child_cwd: nil, completion_notifier: nil, max_runtime_s: nil, hook_cwd: nil, unset_env: [], on_worker_spawn: nil)
       @adapter = adapter
       @activity = ActivityTracker.new(transport: adapter.transport)
       @runtime_budget = RuntimeBudget.new(seconds: max_runtime_s) unless max_runtime_s.nil?
@@ -127,6 +127,8 @@ module Harnex
       @repo_root = repo_root
       @launch_cwd = File.expand_path(launch_cwd.to_s.empty? ? repo_root : launch_cwd)
       @child_cwd = child_cwd.to_s.empty? ? nil : File.expand_path(child_cwd)
+      @unset_env = unset_env.to_h { |name| [name, nil] }
+      @on_worker_spawn = on_worker_spawn
       @host = host
       @id = Harnex.normalize_id(id)
       @session_id = SecureRandom.hex(8)
@@ -179,6 +181,8 @@ module Harnex
         session_id: @session_id,
         receipt_path: @artifact_report_path,
         hook_command: on_done,
+        hook_cwd: hook_cwd || @child_cwd || (structured_transport? ? repo_root : Dir.pwd),
+        hook_env: @unset_env,
         owner_id: @meta.is_a?(Hash) ? @meta["orchestration_session_id"] : nil,
         started_at: @started_at,
         event_sink: ->(type, payload) { emit_event(type, **payload) }
@@ -279,6 +283,7 @@ module Harnex
       spawn_args = [child_env, *command]
       spawn_args << { chdir: child_cwd } if child_cwd
       @reader, @writer, @pid = PTY.spawn(*spawn_args)
+      @on_worker_spawn&.call
       @writer.sync = true
       capture_pty_process_group!
       runtime_child_started!
@@ -644,6 +649,7 @@ module Harnex
       end
 
       adapter.start_rpc(env: child_env, cwd: child_cwd || repo_root)
+      @on_worker_spawn&.call
       @pid = adapter.pid
       runtime_child_started!
       @state_machine.force_prompt! unless @stop_requested
@@ -1363,7 +1369,7 @@ module Harnex
         env["HARNEX_ARTIFACT_REPORT_REQUIRED"] = "1" if require_artifact_report
       end
       env["HARNEX_SPAWNER_PANE"] = ENV["TMUX_PANE"] if ENV["TMUX_PANE"]
-      env
+      env.merge!(@unset_env)
     end
 
     def inject_sequence(steps)

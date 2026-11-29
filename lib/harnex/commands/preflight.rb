@@ -123,8 +123,6 @@ module Harnex
       started = monotonic
       cwd = File.expand_path(@options[:cwd] || Dir.pwd)
       raise OptionParser::InvalidArgument, "--cwd #{cwd} is not a directory" unless File.directory?(cwd)
-      Leases.check!(cwd)
-
       task_root = File.expand_path(@options[:task_root] || Dir.tmpdir)
       id = Harnex.normalize_id(@options[:id] || "pf-#{adapter.gsub(/[^a-z0-9]+/i, '-')}-#{SecureRandom.hex(3)}")
       probe = run_probe(adapter, child_args, id: id, cwd: cwd, task_root: task_root, commit: false)
@@ -159,12 +157,17 @@ module Harnex
     end
 
     def commit_check(adapter, child_args, id:, task_root:)
-      scratch = Dir.mktmpdir("harnex-preflight-commit")
-      git(scratch, "init", "-q")
-      git(scratch, "-c", "user.name=harnex", "-c", "user.email=harnex@localhost",
-          "commit", "-q", "--allow-empty", "-m", "harnex preflight base")
-      base = git(scratch, "rev-parse", "HEAD")
-      probe = run_probe(adapter, child_args, id: id, cwd: scratch, task_root: task_root, commit: true)
+      scratch = File.join(Dir.tmpdir, "harnex-preflight-commit-#{SecureRandom.hex(8)}")
+      scratch_created = false
+      base = nil
+      probe = run_probe(adapter, child_args, id: id, cwd: scratch, task_root: task_root, commit: true) do
+        Dir.mkdir(scratch, 0o700)
+        scratch_created = true
+        git(scratch, "init", "-q")
+        git(scratch, "-c", "user.name=harnex", "-c", "user.email=harnex@localhost",
+            "commit", "-q", "--allow-empty", "-m", "harnex preflight base")
+        base = git(scratch, "rev-parse", "HEAD")
+      end
       head = git(scratch, "rev-parse", "HEAD")
       committed = git(scratch, "show", "#{head}:preflight.txt").strip if head != base
       if head == base
@@ -175,13 +178,19 @@ module Harnex
       else
         check("commit", "fail", "commit #{head[0, 12]} does not carry the task token")
       end
+    rescue Leases::Refused
+      raise
     rescue StandardError => e
       check("commit", "fail", "commit probe error: #{e.class}: #{e.message}")
     ensure
-      FileUtils.rm_rf(scratch) if scratch
+      FileUtils.rm_rf(scratch) if scratch_created
     end
 
     def run_probe(adapter, child_args, id:, cwd:, task_root:, commit:)
+      project = Harnex.build_adapter(adapter, child_args).project_path(child_args)
+      targets = project ? [cwd, File.expand_path(project, cwd)] : [cwd]
+      admission = Leases.admit!(*targets, task_root)
+      yield if block_given?
       token = "harnex-preflight-token-#{SecureRandom.hex(6)}"
       gate = "echo harnex-preflight-#{SecureRandom.hex(4)}"
       task_path = File.join(task_root, "harnex-preflight-#{id}.md")
@@ -192,7 +201,7 @@ module Harnex
       File.write(task_path, "#{token}\n")
 
       launch = launch(adapter, child_args, id: id, cwd: cwd,
-                      prompt: prompt(id, task_path, out_path, gate, commit: commit), gate: gate)
+                      prompt: prompt(id, task_path, out_path, gate, commit: commit), gate: gate, admission: admission)
       watch = if launch[:ok]
                 watch_session(id, cwd)
               else
@@ -204,9 +213,10 @@ module Harnex
       checks = evaluate(launch, watch, row, token: token, out_path: out_path)
       { checks: checks, row: row, token: token, registration_timeout: launch[:launched] }
     ensure
+      admission&.close
       # Interrupts and errors must not orphan the worker; normal paths have
       # already torn it down, so this is a no-op then.
-      stop_session(id, cwd) if id && cwd && Harnex.read_registry(cwd, id)
+      stop_session(id, cwd) if task_path && Harnex.read_registry(cwd, id)
       FileUtils.rm_f(task_path) if task_path
       unless commit || out_path.nil?
         FileUtils.rm_f(out_path)
@@ -233,7 +243,7 @@ module Harnex
       lines.join("\n")
     end
 
-    def launch(adapter, child_args, id:, cwd:, prompt:, gate:)
+    def launch(adapter, child_args, id:, cwd:, prompt:, gate:, admission:)
       argv = @harnex_command + [
         "run", adapter, "--detach", "--id", id, "--cwd", cwd,
         "--description", "harnex preflight",
@@ -245,7 +255,7 @@ module Harnex
       argv += ["--model", @options[:model]] if @options[:model]
       argv += ["--effort", @options[:effort]] if @options[:effort]
       argv += ["--"] + child_args unless child_args.empty?
-      stdout, stderr, status = Open3.capture3(*argv, chdir: cwd)
+      stdout, stderr, status = admission.capture_run(argv, chdir: cwd)
       payload = begin
         JSON.parse(stdout.lines.last.to_s)
       rescue JSON::ParserError
@@ -515,10 +525,10 @@ module Harnex
     end
 
     def git(dir, *args)
-      stdout, stderr, status = Open3.capture3("git", "-C", dir, *args)
-      raise "git #{args.first} failed: #{stderr.strip}" unless status.success?
+      stdout, stderr, ok = Lanes.git(dir, *args)
+      raise "git #{args.first} failed: #{stderr}" unless ok
 
-      stdout.strip
+      stdout
     end
 
     def parse(argv)

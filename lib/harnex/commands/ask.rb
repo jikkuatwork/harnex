@@ -97,18 +97,19 @@ module Harnex
     # Each ask is a lane (#87), so `harnex result ID` keeps waiting on it and
     # `harnex reply ID "..."` follows up with the worker's context.
     def ask_once(question, model, id)
-      Leases.check!(File.expand_path(@options[:cwd] || Dir.pwd))
-      id ||= "pi-ask-#{SecureRandom.hex(2)}"
-      lane = register_lane(id, model)
-      stdout, status = launch(question, model, id)
-      result = parse_result(stdout)
-      if !result.empty?
-        Lanes.settle(lane, result["turn_result"] || {}, status.exitstatus)
-      elsif status.exitstatus != Waiter::DONE_EXIT_TIMEOUT
-        # Refused before the worker started (#88); 124 may still come up.
-        Lanes.forget(lane)
+      Leases.with_admission(File.expand_path(@options[:cwd] || Dir.pwd)) do |admission|
+        id ||= "pi-ask-#{SecureRandom.hex(2)}"
+        lane = register_lane(id, model)
+        stdout, status = launch(question, model, id, admission)
+        result = parse_result(stdout)
+        if !result.empty?
+          Lanes.settle(lane, result["turn_result"] || {}, status.exitstatus)
+        elsif status.exitstatus != Waiter::DONE_EXIT_TIMEOUT
+          # Refused before the worker started (#88); 124 may still come up.
+          Lanes.forget(lane)
+        end
+        [result, status.exitstatus]
       end
-      [result, status.exitstatus]
     end
 
     def register_lane(id, model)
@@ -124,7 +125,7 @@ module Harnex
       )
     end
 
-    def launch(question, model, id)
+    def launch(question, model, id, admission)
       argv = @harnex_command + ["run", "pi", "--id", id]
       argv += @options[:detach] ? ["--detach"] : ["--tmux", id]
       argv += ["--cwd", File.expand_path(@options[:cwd] || Dir.pwd)]
@@ -143,8 +144,7 @@ module Harnex
       argv += ["--effort", @options[:effort]] if @options[:effort]
       argv += ["--", "--no-approve"]
       argv += ["--tools", READ_ONLY_TOOLS] unless @options[:write]
-      stdout, status = Open3.capture2(*argv)
-      [stdout, status]
+      admission.capture_run(argv, capture_stderr: false)
     end
 
     # A subagent's Bash call is capped at 10 minutes, so a long ask comes back

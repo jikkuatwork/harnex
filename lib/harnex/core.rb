@@ -36,6 +36,19 @@ module Harnex
     hen jay kit owl pug ram ray seal wasp yak
   ].freeze
 
+  # Explicit-checkout Git calls must not be redirected by the caller's Git
+  # subprocess environment, including command-scoped config injection.
+  CHECKOUT_GIT_VARS = %w[
+    GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH GIT_NAMESPACE GIT_REPLACE_REF_BASE
+    GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+  ].freeze
+
+  def checkout_git_env
+    keys = ENV.keys.select { |key| CHECKOUT_GIT_VARS.include?(key) || key.start_with?("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_") }
+    keys.to_h { |key| [key, nil] }
+  end
+
   def resolve_repo_root(path = Dir.pwd)
     output, status = Open3.capture2("git", "rev-parse", "--show-toplevel", chdir: path, err: File::NULL)
     status.success? ? output.strip : File.expand_path(path)
@@ -48,10 +61,11 @@ module Harnex
   # info/exclude in the common git dir is local to this clone and covers
   # every worktree; nothing tracked changes.
   def ensure_git_excluded(repo_root, entry = ".harnex/")
-    common, status = Open3.capture2("git", "-C", repo_root.to_s, "rev-parse", "--git-common-dir", err: File::NULL)
+    root = File.realpath(repo_root)
+    common, status = Open3.capture2(checkout_git_env, "git", "-C", root, "rev-parse", "--git-common-dir", err: File::NULL)
     return false unless status.success?
 
-    path = File.join(File.expand_path(common.strip, repo_root.to_s), "info", "exclude")
+    path = File.join(File.expand_path(common.strip, root), "info", "exclude")
     existing = File.file?(path) ? File.read(path) : ""
     return true if existing.lines.map(&:strip).include?(entry)
 

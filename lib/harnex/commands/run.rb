@@ -178,16 +178,8 @@ module Harnex
       TEXT
     end
 
-    # `reply` may resume an existing Pi lane after the worker has exited.
-    # Keep that exception internal: no `run` flag or env var skips the fence.
-    def self.resume_command
-      [Gem.ruby, "-r", File.expand_path("../../harnex", __dir__), "-e",
-       "exit Harnex::CLI.main(ARGV, resuming_lane: true)", "--"]
-    end
-
-    def initialize(argv, resuming_lane: false)
+    def initialize(argv)
       @argv = argv.dup
-      @resuming_lane = resuming_lane
       @launch_cwd = Dir.pwd
       @options = {
         id: nil,
@@ -230,6 +222,7 @@ module Harnex
     end
 
     def run
+      launch_ack = Leases.take_admission_pipe
       cli_name, child_args = extract_wrapper_options(@argv)
       if @options[:help]
         puts self.class.usage
@@ -250,7 +243,8 @@ module Harnex
       validate_required_attribution!
 
       repo_root = resolve_run_root(cli_name, child_args)
-      check_checkout_lease!(cli_name, child_args, repo_root) unless @resuming_lane
+      check_checkout_lease!(cli_name, child_args, repo_root)
+      launch_ack&.close
       validate_repo_phase_policy!(repo_root)
       @options[:artifact_report] = resolve_artifact_report(repo_root)
       @options[:id] ||= Harnex.generate_id(repo_root)
@@ -258,6 +252,7 @@ module Harnex
       validate_live_parent_guard!(repo_root)
       effective_child_args = apply_context(child_args)
       adapter = Harnex.build_adapter(cli_name, effective_child_args)
+      adapter.configure_version_probe(cwd: @worker_cwd, env: stripped_lease_env)
       @options[:detach] = true if @options[:tmux]
       validate_watch_mode!
       resolve_watch_preset!
@@ -269,6 +264,9 @@ module Harnex
       else
         run_foreground(adapter, repo_root)
       end
+    ensure
+      launch_ack&.close unless launch_ack&.closed?
+      @lease_admission&.close
     end
 
     def run_foreground(adapter, repo_root)
@@ -307,11 +305,10 @@ module Harnex
       harnex_bin = File.expand_path("../../../bin/harnex", __dir__)
       # The owner was resolved here, before tmux; the inner runner must not
       # adopt an ambient id from the tmux server's (possibly stale) env.
-      lease_env = @lease_env || {}
-      unset = lease_env.filter_map { |name, value| ["-u", name] if value.nil? }.flatten
-      set = lease_env.filter_map { |name, value| "#{name}=#{value}" if value }
-      command = @resuming_lane ? self.class.resume_command : [harnex_bin]
-      tmux_cmd = ["env", *unset, "HARNEX_OWNER_RESOLVED=1", *set, *command, "run", cli_name]
+      names = @lease_admission&.exempt_names || []
+      unset = names.flat_map { |name| ["-u", name] }
+      owner = names.include?("HARNEX_OWNER_RESOLVED") ? [] : ["HARNEX_OWNER_RESOLVED=1"]
+      tmux_cmd = ["env", *unset, *owner, harnex_bin, "run", cli_name]
       tmux_cmd += ["--id", @options[:id]]
       tmux_cmd += ["--description", @options[:description]] if @options[:description]
       tmux_cmd += ["--host", @options[:host]]
@@ -355,7 +352,11 @@ module Harnex
 
       raise "tmux failed to start #{cli_name.inspect}" unless started
 
+      # Keep the outer locks until the inner runner registers after spawning
+      # its worker. Otherwise a holder could slip in after pane creation but
+      # before the inner runner performs its own admission.
       registry = wait_for_registration(repo_root)
+      @lease_admission&.close
       return registration_timeout(@options[:id]) unless registry
       registry = annotate_tmux_registry(registry)
 
@@ -398,6 +399,8 @@ module Harnex
         exit(exit_code || 1)
       end
 
+      # The forked runner retains the open file descriptions until spawn.
+      @lease_admission&.close
       Process.detach(child_pid)
 
       registry = wait_for_registration(repo_root)
@@ -491,13 +494,19 @@ module Harnex
     end
 
     def check_checkout_lease!(cli_name, child_args, repo_root)
+      adapter = Harnex.build_adapter(cli_name, child_args)
       pane_cwd = @options[:cwd] || @launch_cwd
-      worker_cwd = session_child_cwd
-      worker_cwd ||= repo_root if Harnex.build_adapter(cli_name, child_args).transport == :stdio_jsonl_rpc
-      paths = [pane_cwd, worker_cwd].compact.uniq
-      @lease_env = Leases.check!(*paths, repo: repo_root)
+      @worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
+      project = adapter.project_path(child_args)
+      project_cwd = project ? File.expand_path(project, @worker_cwd) : @worker_cwd
+      @lease_admission = Leases.admit!(pane_cwd, @worker_cwd, project_cwd, repo: repo_root)
+      @hook_cwd = Leases.physical_path(project_cwd) || project_cwd
     rescue Config::ConfigError => e
       raise OptionParser::InvalidOption, "harnex run: invalid config #{e.message}"
+    end
+
+    def stripped_lease_env
+      (@lease_admission&.exempt_names || []).to_h { |name| [name, nil] }
     end
 
     def validate_repo_phase_policy!(repo_root)
@@ -559,7 +568,10 @@ module Harnex
         on_done: @options[:on_done],
         max_runtime_s: @options[:max_runtime_s],
         launch_cwd: history_cwd,
-        child_cwd: session_child_cwd
+        child_cwd: session_child_cwd,
+        hook_cwd: @hook_cwd,
+        unset_env: @lease_admission&.exempt_names || [],
+        on_worker_spawn: @lease_admission && -> { @lease_admission.close }
       )
     end
 

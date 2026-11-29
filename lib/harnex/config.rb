@@ -55,6 +55,10 @@ module Harnex
       root = DispatchHistory.find_git_root(start_path)
       return RepoConfig.new(root: nil, path: nil, data: {}) unless root
 
+      load_repo_root(root)
+    end
+
+    def load_repo_root(root)
       path = File.join(root, CONFIG_RELATIVE_PATH)
       parsed = read_document(path)
       validate_document!(parsed, path)
@@ -96,14 +100,12 @@ module Harnex
       leases.each_with_index do |entry, index|
         label = "#{path}: $.leases[#{index}]"
         raise ConfigError, "#{label} must be an object" unless entry.is_a?(Hash)
-        unless (entry.keys - %w[file exempt_env]).empty?
-          raise ConfigError, "#{label} supports only file and exempt_env"
+        unless (entry.keys - %w[file lock exempt_env]).empty?
+          raise ConfigError, "#{label} supports only file, lock and exempt_env"
         end
 
-        file = entry["file"]
-        unless file.is_a?(String) && file.valid_encoding? && !file.empty? && !%w[. ..].include?(file) && !file.match?(/[\/\x00]/)
-          raise ConfigError, "#{label}.file must be a plain file name"
-        end
+        validate_lease_filename!(entry["file"], "#{label}.file")
+        validate_lease_filename!(entry["lock"], "#{label}.lock") if entry.key?("lock")
         next unless entry.key?("exempt_env")
 
         env = entry["exempt_env"]
@@ -111,6 +113,12 @@ module Harnex
 
         raise ConfigError, "#{label}.exempt_env must match [A-Z_][A-Z0-9_]*"
       end
+    end
+
+    def validate_lease_filename!(name, label)
+      return if name.is_a?(String) && name.valid_encoding? && !name.empty? && !%w[. ..].include?(name) && !name.match?(/[\/\x00]/)
+
+      raise ConfigError, "#{label} must be a plain file name"
     end
 
     # #90: where worktree lanes live and what their branches are called,

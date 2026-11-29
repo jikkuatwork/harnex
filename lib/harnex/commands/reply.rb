@@ -27,7 +27,6 @@ module Harnex
       @out = out
       @err = err
       @harnex_command = harnex_command || [Gem.ruby, File.expand_path("../../../bin/harnex", __dir__)]
-      @resume_command = harnex_command || Runner.resume_command
       @options = { model: nil, wait: true, timeout: Lanes::DEFAULT_TIMEOUT, json: false, help: false }
     end
 
@@ -76,14 +75,16 @@ module Harnex
     end
 
     def relaunch(lane, message)
-      child_args = []
-      child_args += ["--session", lane["agent_session_id"]] if lane["agent_session_id"]
-      child_args += ["--tools", Ask::READ_ONLY_TOOLS] if lane["read_only"]
-      unless lane["agent_session_id"]
-        @err.puts("harnex reply: no Pi session recorded for #{lane['name']}; the worker starts without its earlier context")
+      Leases.with_admission(lane["worktree"] || lane.fetch("cwd"), repo: lane["repo_root"]) do |admission|
+        child_args = []
+        child_args += ["--session", lane["agent_session_id"]] if lane["agent_session_id"]
+        child_args += ["--tools", Ask::READ_ONLY_TOOLS] if lane["read_only"]
+        unless lane["agent_session_id"]
+          @err.puts("harnex reply: no Pi session recorded for #{lane['name']}; the worker starts without its earlier context")
+        end
+        Lanes.launch(lane, @harnex_command, context_args: ["--context", message], admission: admission,
+                     child_args: child_args, wait: @options[:wait], timeout: @options[:timeout])
       end
-      Lanes.launch(lane, @resume_command, context_args: ["--context", message], child_args: child_args,
-                                          wait: @options[:wait], timeout: @options[:timeout])
     end
 
     def sent(lane)

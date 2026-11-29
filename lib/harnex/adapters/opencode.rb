@@ -1,6 +1,7 @@
 module Harnex
   module Adapters
     class Opencode < Base
+      VALUE_OPTIONS = %w[-m --model -s --session --agent --prompt --log-level --hostname --port --mdns-domain --cors].freeze
       SUBMIT_DELAY_MS = 75
       SUBMIT_DELAY_PER_KB_MS = 50
       EXIT_SIGNAL_DELAY_MS = 100
@@ -19,6 +20,11 @@ module Harnex
       end
 
       def infer_repo_path(argv)
+        project_path(argv) || Dir.pwd
+      end
+
+      def project_path(argv)
+        positional = nil
         index = 0
         while index < argv.length
           arg = argv[index].to_s
@@ -29,14 +35,14 @@ module Harnex
             break
           when /\A--dir=(.+)\z/
             return Regexp.last_match(1)
+          when *VALUE_OPTIONS
+            index += 1
+          else
+            positional ||= arg unless arg.start_with?("-")
           end
           index += 1
         end
-
-        positional = argv.find { |value| value && !value.start_with?("-") }
-        return positional if positional
-
-        Dir.pwd
+        positional
       end
 
       def input_state(screen_text)

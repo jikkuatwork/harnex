@@ -68,9 +68,9 @@ module Harnex
 
       lane = @lane = build_lane(task)
       brief = Lanes.write_brief(lane, task)
-      turn, exit_code = Lanes.launch(lane, @harnex_command, context_args: ["--context-file", brief],
-                                                            wait: @options[:wait], timeout: @options[:timeout],
-                                                            detach: @options[:detach])
+      turn, exit_code = Lanes.launch(lane, @harnex_command, context_args: ["--context-file", brief], admission: @admission,
+                                                           wait: @options[:wait], timeout: @options[:timeout],
+                                                           detach: @options[:detach])
       return started(lane) unless @options[:wait]
 
       lane = Lanes.settle(lane, turn, exit_code)
@@ -79,6 +79,8 @@ module Harnex
       discard_unstarted
       @err.puts(e.message)
       1
+    ensure
+      @admission&.close
     end
 
     private
@@ -88,16 +90,18 @@ module Harnex
       raise OptionParser::InvalidArgument, "--cwd #{workdir} is not a directory" unless File.directory?(workdir)
 
       root = Lanes.main_root(workdir)
-      raise OptionParser::InvalidArgument, "--worktree needs a git repository (#{workdir} is not in one)" if @options[:worktree] && root.nil?
+      if @options[:worktree] && root.nil?
+        Leases.with_admission(workdir) do
+          raise OptionParser::InvalidArgument, "--worktree needs a git repository (#{workdir} is not in one)"
+        end
+      end
 
       if @options[:worktree]
         name = Lanes.validate_name!(@options[:worktree])
         layout = Lanes.worktree_layout(root, name)
-        Leases.check!(layout.first, repo: root)
-        refuse_nested_worktree!(root, workdir)
-      else
-        Leases.check!(workdir, repo: root)
       end
+      @admission = Leases.admit!(layout ? layout.first : workdir, repo: root || workdir)
+      refuse_nested_worktree!(root, workdir) if layout
       Lanes.sweep_merged(root)
       root ||= workdir
       name ||= Lanes.validate_name!(@options[:name] || Lanes.generate_name(root, task, cwd: workdir))

@@ -1,59 +1,163 @@
 module Harnex
-  # A checkout fence for new launches and merges, not a lock-acquisition protocol.
   module Leases
     Refused = Class.new(StandardError)
+    Unreadable = Class.new(StandardError)
+    ACK_FD = "HARNEX_LAUNCH_ADMISSION_FD".freeze
+    private_constant :Unreadable, :ACK_FD
+
+    class Admission
+      attr_reader :exempt_names
+
+      def initialize
+        @exempt_names = []
+        @locks = {}
+      end
+
+      def lock!(path, checkout)
+        return if @locks.key?(path)
+
+        label = Leases.one_line(File.basename(path))
+        io = File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+        io.close_on_exec = true
+        raise IOError, "not a regular file" unless io.stat.file?
+        raise Errno::EWOULDBLOCK unless io.flock(File::LOCK_SH | File::LOCK_NB)
+
+        @locks[path] = io
+      rescue Errno::EWOULDBLOCK, Errno::EAGAIN
+        raise Refused, "refused: #{checkout} is leased (lock #{label} held)"
+      rescue SystemCallError, IOError
+        raise Refused, "refused: #{checkout}: cannot open or acquire lease lock #{label}"
+      ensure
+        io&.close unless @locks.key?(path)
+      end
+
+      def close
+        # Do not LOCK_UN: after a headless fork the child holds its copy of
+        # the open file description until it has spawned the actual worker.
+        @locks.each_value(&:close)
+        @locks.clear
+      end
+
+      # Hand off a high-level command's locks to the low-level runner, which
+      # takes its own shared locks before acknowledging. The pipe is not a
+      # lock or permission to bypass the check; it only shortens its lifetime.
+      def capture_run(argv, capture_stderr: true, **options)
+        capture = capture_stderr ? :capture3 : :capture2
+        return Open3.public_send(capture, *argv, **options) if @locks.empty?
+
+        reader, writer = IO.pipe
+        env = { ACK_FD => writer.fileno.to_s }
+        options[writer.fileno] = writer
+        popen = capture_stderr ? :popen3 : :popen2
+        Open3.public_send(popen, env, *argv, options) do |stdin, stdout, third, fourth|
+          writer.close
+          stdin.close
+          errors, wait = capture_stderr ? [third, fourth] : [nil, third]
+          # Do not let a child writing output before admission fill its pipe.
+          out = Thread.new { stdout.read }
+          err = Thread.new { errors.read } if errors
+          reader.read(1)
+          close
+          capture_stderr ? [out.value, err.value, wait.value] : [out.value, wait.value]
+        end
+      ensure
+        reader&.close
+        writer&.close unless writer&.closed?
+      end
+    end
 
     module_function
 
-    # `repo` is discovery context, not a target (e.g. run --root or the main
-    # checkout that provides a delegate's worktree template).
-    def check!(*targets, repo: nil, exact: false)
-      candidates = targets.flat_map { |path| path_forms(path) }.uniq
-      roots = repo_roots(candidates + (repo ? path_forms(repo) : []))
-      exemptions = {}
-      roots.each do |root|
-        entries = Config.leases_at(root)
-        next if entries.empty?
+    # Claim the pipe before opening any lock descriptors. An inherited number
+    # must never be allowed to close a lock (or another fd we open later).
+    def take_admission_pipe
+      fd = Integer(ENV.delete(ACK_FD), exception: false)
+      return unless fd && fd >= 3
 
-        common, _, ok = Lanes.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        next unless ok
+      pipe = IO.for_fd(fd, autoclose: false)
+      return unless pipe.stat.pipe?
+
+      pipe.autoclose = true
+      pipe.close_on_exec = true
+      pipe
+    rescue Errno::EBADF, ArgumentError
+      nil
+    end
+
+    def with_admission(*targets, **options)
+      admission = admit!(*targets, **options)
+      yield admission
+    ensure
+      admission&.close
+    end
+
+    # `repo` is discovery context, not a writer target. Each merge pair is
+    # [merge target, lane worktree]; only a merge into the holder's own
+    # checkout (not into a nested repo or out of the holder's tree) is exempt.
+    def admit!(*targets, repo: nil, merges: [])
+      launches = targets.flat_map { |path| path_forms(path) }.uniq
+      lands = merges.map { |root, worktree| [path_forms(root), worktree ? path_forms(worktree) : []] }
+      candidates = (launches + lands.flatten).uniq
+      context = candidates + (repo ? path_forms(repo) : [])
+      admission = Admission.new
+      repos = repositories(context)
+      declarations = repos.keys.to_h { |root| [root, Config.leases_at(root)] }
+      repos.each do |root, (common, main)|
+        entries = declarations.fetch(root)
+        next if entries.empty?
+        unless common
+          raise Refused, "refused: #{one_line(root)}: lease files cannot be located (no Git common directory)"
+        end
 
         entries.each do |entry|
+          admission.exempt_names << entry["exempt_env"] if entry.key?("exempt_env")
           name = entry.fetch("file")
+          path = File.join(common, name)
+          if (lock = entry["lock"])
+            # The checkout field routes a lock, even if the PID is stale.
+            # When absent, the declaration's own checkout is the lock scope.
+            hint, = read_lease(path, main)
+            # A copy of the main declaration in a linked worktree does not
+            # make that sibling another implicit scope for the same lock.
+            main_declared = declarations.fetch(main).any? { |other| other["file"] == name && other["lock"] == lock }
+            scope = hint ? hint.fetch("checkout") : (main_declared ? main : root)
+            if inside?(candidates, path_forms(scope))
+              admission.lock!(File.join(common, lock), one_line(scope))
+            end
+          end
+
+          document, unreadable = read_lease(path, main)
+          next unless document
+          next if document.key?("pid") && !alive?(document.fetch("pid"))
+
+          checkout = document.fetch("checkout")
+          forms = path_forms(checkout)
           env_name = entry["exempt_env"]
           value = env_name && ENV[env_name]
-          # Preserve the caller's exemption across tmux's separate environment
-          # and chdir, including an unset value (the server may have a stale one).
-          exemptions[env_name] = absolute_env_value(value) if env_name
-
-          begin
-            checkout = live_checkout(File.join(common, name))
-          rescue Unreadable
-            checkout = Lanes.main_root(root) || root
-            name = "#{name} is unreadable"
+          exempt = value && !value.empty? && (path_forms(value) & forms).any?
+          blocked_land = lands.any? do |merge, worktree|
+            (inside?(merge, forms) || inside?(worktree, forms)) && !(exempt && (merge & forms).any?)
           end
-          next unless checkout
+          next unless inside?(launches, forms) || blocked_land
 
-          forms = path_forms(checkout)
-          next if forms.none? { |base| candidates.any? { |path| matches?(path, base, exact) } }
-          next if value && !value.empty? && (path_forms(value) & forms).any?
-
+          name += " is unreadable" if unreadable
           raise Refused, "refused: #{one_line(checkout)} is leased (#{one_line(name)}); " \
                          "launch from another worktree or pass a cwd outside it"
         end
       end
-      exemptions
+      admission.exempt_names.uniq!
+      admitted = true
+      admission
+    ensure
+      admission&.close unless admitted
     end
 
-    Unreadable = Class.new(StandardError)
-    private_constant :Unreadable
-
-    def live_checkout(path)
+    def read_lease(path, main)
       # Distinguish absent from a present but broken symlink or special file.
       begin
         File.lstat(path)
       rescue Errno::ENOENT
-        return nil
+        return [nil, false]
       end
       raise Unreadable unless File.file?(path)
 
@@ -62,14 +166,13 @@ module Harnex
       unless checkout.is_a?(String) && checkout.valid_encoding? && checkout.start_with?(File::SEPARATOR) && !checkout.include?("\0")
         raise Unreadable
       end
-      return checkout unless lease.key?("pid")
-
-      pid = lease["pid"]
-      raise Unreadable unless pid.is_a?(Integer) && pid.positive?
-
-      checkout if alive?(pid)
-    rescue SystemCallError, IOError, JSON::ParserError, RangeError
-      raise Unreadable
+      if lease.key?("pid")
+        pid = lease["pid"]
+        raise Unreadable unless pid.is_a?(Integer) && (1..2_147_483_647).cover?(pid)
+      end
+      [lease, false]
+    rescue SystemCallError, IOError, JSON::ParserError, Unreadable
+      [{ "checkout" => main }, true]
     end
 
     def alive?(pid)
@@ -81,14 +184,16 @@ module Harnex
       false
     end
 
-    def repo_roots(paths)
+    def repositories(paths)
       roots = paths.uniq.flat_map do |path|
-        # Include enclosing lexical repos even if a nested repo or a symlink
-        # would make Git report a different toplevel from the candidate itself.
+        # Check enclosing lexical repos as well as physical paths. A config
+        # can survive missing/broken Git metadata, so don't require .git first.
         enclosing = []
         cursor = path
         loop do
-          enclosing << cursor if File.exist?(File.join(cursor, ".git"))
+          if File.exist?(File.join(cursor, ".git")) || File.file?(File.join(cursor, Config::CONFIG_RELATIVE_PATH))
+            enclosing << cursor
+          end
           parent = File.dirname(cursor)
           break if cursor == parent
 
@@ -96,8 +201,20 @@ module Harnex
         end
         enclosing
       end
-      roots = roots.map { |root| physical_path(root) || root }.uniq
-      roots.flat_map { |root| [root, Lanes.main_root(root)] }.compact.uniq
+      roots.map! { |root| File.realpath(root) }
+      roots.uniq.each_with_object({}) do |root, repos|
+        next if repos.key?(root)
+
+        common = Lanes.common_dir(root)
+        # Git can walk upward after metadata goes missing. That is not a
+        # common directory for this configured checkout.
+        if common && !File.exist?(File.join(root, ".git")) && Lanes.toplevel(root) != root
+          common = nil
+        end
+        main = Lanes.main_root(root, common: common) || root
+        repos[root] = [common, main]
+        repos[main] ||= [common, main]
+      end
     end
 
     def path_forms(path)
@@ -113,8 +230,7 @@ module Harnex
     def physical_path(path)
       File.realpath(path)
     rescue Errno::ENOENT, Errno::ENOTDIR
-      # A planned worktree need not exist yet. Resolve its existing prefix so
-      # a template through a directory symlink is still checked physically.
+      # Resolve the existing prefix of a not-yet-created worktree.
       parent = File.dirname(path)
       base = physical_path(parent) unless parent == path
       File.join(base, File.basename(path)) if base
@@ -122,15 +238,11 @@ module Harnex
       nil
     end
 
-    def matches?(path, base, exact)
-      path == base || (!exact && path.start_with?(base.end_with?(File::SEPARATOR) ? base : base + File::SEPARATOR))
-    end
-
-    def absolute_env_value(value)
-      return value if value.nil? || value.empty? || value.start_with?(File::SEPARATOR)
-
-      tilde_path = expanded_path(value) if value.start_with?("~")
-      tilde_path || File.join(Dir.pwd, value)
+    def inside?(paths, bases)
+      bases.any? do |base|
+        prefix = base.end_with?(File::SEPARATOR) ? base : base + File::SEPARATOR
+        paths.any? { |path| path == base || path.start_with?(prefix) }
+      end
     end
 
     def one_line(text)

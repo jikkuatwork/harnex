@@ -80,7 +80,7 @@ An unattended runner that owns a checkout can declare lease files in
 ```json
 {
   "leases": [
-    {"file": "runner.lease", "exempt_env": "RUNNER_CHECKOUT"}
+    {"file": "runner.lease", "exempt_env": "RUNNER_CHECKOUT", "lock": "runner.lock"}
   ]
 }
 ```
@@ -89,7 +89,9 @@ An unattended runner that owns a checkout can declare lease files in
 in the absolute Git common directory (`git rev-parse --git-common-dir`),
 which is shared by linked worktrees. Put the declaration in the main checkout
 so it also applies when launching from a linked worktree without its own
-config. `exempt_env` is optional and must match `[A-Z_][A-Z0-9_]*`.
+config. If a configured checkout's Git common directory cannot be found,
+Harnex refuses rather than ignoring the lease. Caller Git environment
+redirects do not change which repository is checked.
 
 The holder writes a JSON object such as `{"checkout":"/path/to/checkout","pid":1234}`.
 `checkout` must be absolute. The lease is live while its positive integer PID
@@ -98,19 +100,39 @@ omitted, the lease stays live until the file is removed. A missing file or a
 dead PID does not block anything. A present file that cannot be read or parsed
 as a valid lease blocks the main checkout instead and is reported as unreadable.
 
-While a lease is live, Harnex refuses `run`, `delegate`, and `ask` (including
-read-only asks) aimed at that checkout or a subdirectory. For a worktree lane,
-the computed worktree path is what matters, including any `lanes.worktree_path`
-template. `land` is refused if its merge target is the leased checkout.
-Harnex checks both lexical paths and symlink-resolved paths before creating a
-worktree, branch, or pane, or starting a merge. CLI and MCP calls use the same
-checks. Follow-ups (`reply`, `send`), inspection, stopping, and `discard`
-are unchanged.
+While a lease is live, Harnex refuses `run`, `delegate`, `ask` (including
+read-only asks), and `reply` that would restart a worker if their pane, worker,
+or adapter project directory is inside the leased checkout. For a worktree
+lane, this includes its computed location from `lanes.worktree_path`. Completion
+hooks run in the admitted worker directory, not the attribution root.
+`land` checks both the merge checkout and the lane worktree where it may
+commit leftovers. The checks use lexical and symlink-resolved paths and
+run before lane state, worktrees, branches, panes, or merges are changed.
+CLI and MCP share the checks. `reply` to a live worker, `send`, inspection,
+stopping, and `discard` are unchanged.
 
-When the configured environment variable resolves to the leased checkout
-itself (not a subdirectory), Harnex allows the holder's call. Harnex only
-checks leases; the holder is responsible for creating, updating, and removing
-the file. Without a `leases` declaration, there is no fence.
+Optional `exempt_env` must match `[A-Z_][A-Z0-9_]*`. If it resolves to the
+leased checkout, it permits only `land` **into that checkout**, not a merge
+into a nested repository or a launch. Harnex removes declared exemption
+variables from pane and worker environments, even when the lease is absent.
+
+### Coordinating admission with a lock
+
+Optional `lock` is a second plain filename in the Git common directory. Use
+one stable lock file per protected checkout; neither side should remove or
+replace the lock file. The holder takes an exclusive `flock` **before** using
+the checkout or changing the lease. Harnex takes a non-blocking shared lock
+before checking the live lease and holds it through worker startup or the
+merge. Harnex refuses if the exclusive lock is held, even for an exempt `land`.
+The holder can release the exclusive lock and leave its live lease in place
+while using the `land` exemption. Child programs do not inherit lock handles.
+
+The lock covers the checkout containing the declaration if the lease file is
+absent. To lock a different checkout, declare the entry there or leave its
+stable `checkout` in the lease file (with a dead PID when inactive) so Harnex
+can route the lock before the holder publishes a live lease. Do not move a
+lock's scope as part of acquisition. Work outside that checkout does not take
+its lock. Without a `leases` declaration, there is no fence.
 
 ## Events, output, and receipt retention
 

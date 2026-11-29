@@ -30,6 +30,12 @@ module Harnex
         :pty
       end
 
+      # An explicit agent project path may differ from the process cwd.
+      # Return nil when the adapter works in its spawn directory.
+      def project_path(_argv)
+        nil
+      end
+
       # Vendor of the underlying agent — populates DISPATCH meta.agent_provider.
       # Subclasses override (claude → "anthropic").
       def provider
@@ -41,6 +47,11 @@ module Harnex
       # the provider. Feeds Pricing.compute (plan 33 Phase 2).
       def usage_input_includes_cached?
         false
+      end
+
+      def configure_version_probe(cwd:, env:)
+        @version_probe_cwd = cwd
+        @version_probe_env = env
       end
 
       # Probes `<base_command.first> --version` with a short timeout and
@@ -155,7 +166,9 @@ module Harnex
         return nil unless cli
 
         Timeout.timeout(AGENT_VERSION_TIMEOUT_SECONDS) do
-          stdout, status = Open3.capture2(cli, "--version", err: File::NULL, in: File::NULL)
+          options = { err: File::NULL, in: File::NULL }
+          options[:chdir] = @version_probe_cwd if @version_probe_cwd
+          stdout, status = Open3.capture2(@version_probe_env || {}, cli, "--version", **options)
           return nil unless status.success?
 
           stdout.to_s.lines.first&.strip
