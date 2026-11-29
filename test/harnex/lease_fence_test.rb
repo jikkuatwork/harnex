@@ -155,7 +155,7 @@ class LeaseFenceTest < Minitest::Test
     File.symlink(nested, link)
     File.symlink(sibling, File.join(@repo, "inside-alias"))
     [
-      ["--cd", @repo], ["-C", "../repo"], ["--cd=#{@repo}"], [@repo],
+      ["--cd", @repo], ["-C", "../repo"], ["-C#{@repo}"], ["--cd=#{@repo}"], [@repo],
       ["-d=#{nested}"], ["~/repo/nested"], ["outside-alias"], [File.join(@repo, "inside-alias")]
     ].each do |args|
       assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", *args, env: { "HOME" => @tmp }),
@@ -179,7 +179,8 @@ class LeaseFenceTest < Minitest::Test
     sibling = argument_sibling
     file = File.join(@repo, "readme.txt")
     File.write(file, "read-only reference")
-    args = [file, "--file=#{file}", "Read the notes from #{@repo} when ready.", sibling, "x" * 10_000]
+    args = [file, "--file=#{file}", "Read the notes from #{@repo} when ready.", sibling,
+            "-n5", "-msome prose", "-C#{sibling}", "x" * 10_000]
     marker = File.join(@tmp, "received.json")
     probe = "require 'json'; File.write(#{marker.inspect}, JSON.generate(ARGV))"
     out, err, status = cli("run", Gem.ruby, "--cwd", sibling, "--", "-e", probe, "--", *args)

@@ -106,9 +106,9 @@ or adapter project directory is inside the leased checkout. For a worktree
 lane, this includes its computed location from `lanes.worktree_path`. Harnex
 uses the admitted physical paths to create worktrees and start panes or
 workers, so retargeting the original symlink cannot move the operation.
-For every adapter, Harnex also checks child arguments and `--option=value`
-values that name existing directories (not files), relative to the worker's
-cwd or expanded from `~`.
+For every adapter, Harnex also checks child arguments and option values
+(including `--option=value` and `-Cdirectory`) that name existing directories,
+not files, relative to the worker's cwd or expanded from `~`.
 Completion hooks use the worker directory, not the attribution root, and
 are checked again immediately before spawning. A refused hook is skipped
 and logged without changing the worker's result.

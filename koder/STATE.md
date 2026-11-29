@@ -1,6 +1,6 @@
 # Harnex State
 
-Updated: 2026-11-29 | 06:34 PM | +0800
+Updated: 2026-11-29 | 06:40 PM | +0800
 
 Thin session handoff. History: `CHANGELOG.md`; release evidence:
 `koder/releases/`; implementation detail: linked issues/plans.
@@ -50,7 +50,8 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 ## Present
 
 - **#103 ready for review on `lease-fence`, not released.** Launch admission
-  checks directory arguments for every adapter. See [issue #103](issues/103_lease_fence.md).
+  checks directory arguments, including attached short-option values, for every
+  adapter. See [issue #103](issues/103_lease_fence.md).
 
 - **macOS works from 0.30.2** (#99). The suite still has 19 macOS-only failures, all
   test portability (`/var` vs `/private/var`, `/proc`): #100.

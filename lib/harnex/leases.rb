@@ -186,6 +186,7 @@ module Harnex
         flag, equals, value = argument.partition("=")
         candidates = [argument]
         candidates << value if !equals.empty? && flag.b.match?(/\A--?[^-\s][^\s]*\z/)
+        candidates << argument.byteslice(2..) if argument.b.match?(/\A-[A-Za-z](.+)\z/)
         forms = candidates.flat_map { |candidate| argument_directory_forms(candidate, cwd) }.uniq
         directories[argument] = forms unless forms.empty?
       end
