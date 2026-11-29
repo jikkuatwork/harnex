@@ -137,12 +137,66 @@ class LeaseFenceTest < Minitest::Test
     caller = File.join(@tmp, "caller")
     Dir.mkdir(caller)
     [["--dir", @repo], ["--model", "test/model", "repo"]].each do |agent_args|
-      assert_refused cli("run", "opencode", "--cwd", @tmp, "--root", @tmp, "--", *agent_args, cwd: caller)
+      assert_refused cli("run", "opencode", "--cwd", @tmp, "--root", @tmp, "--", *agent_args, cwd: caller), argument: agent_args.last
     end
     sibling = File.join(@tmp, "sibling")
     git("worktree", "add", "-qb", "sibling", sibling)
     executable = File.join(@tmp, "bin", "opencode")
-    assert_refused cli("run", executable, "--tmux", "--cwd", sibling, "--", @repo, cwd: sibling)
+    assert_refused cli("run", executable, "--tmux", "--cwd", sibling, "--", @repo, cwd: sibling), argument: @repo
+    assert_no_launch
+  end
+
+  def test_generic_directory_arguments_are_refused_before_tmux
+    lease(checkout: @repo)
+    sibling = argument_sibling
+    nested = File.join(@repo, "nested")
+    Dir.mkdir(nested)
+    link = File.join(sibling, "outside-alias")
+    File.symlink(nested, link)
+    File.symlink(sibling, File.join(@repo, "inside-alias"))
+    [
+      ["--cd", @repo], ["-C", "../repo"], ["--cd=#{@repo}"], [@repo],
+      ["-d=#{nested}"], ["~/repo/nested"], ["outside-alias"], [File.join(@repo, "inside-alias")]
+    ].each do |args|
+      assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", *args, env: { "HOME" => @tmp }),
+                     argument: args.last
+    end
+    assert_no_launch
+  end
+
+  def test_context_is_checked_if_it_forms_an_actual_directory_argument
+    lease(checkout: @repo)
+    sibling = argument_sibling
+    header = "[harnex session id=context-dir] "
+    Dir.mkdir(File.join(sibling, header))
+    assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--id", "context-dir", "--context", "/../../repo"),
+                   argument: "#{header}/../../repo"
+    assert_no_launch
+  end
+
+  def test_generic_argv_can_pass_files_prose_and_sibling_directories
+    lease(checkout: @repo)
+    sibling = argument_sibling
+    file = File.join(@repo, "readme.txt")
+    File.write(file, "read-only reference")
+    args = [file, "--file=#{file}", "Read the notes from #{@repo} when ready.", sibling, "x" * 10_000]
+    marker = File.join(@tmp, "received.json")
+    probe = "require 'json'; File.write(#{marker.inspect}, JSON.generate(ARGV))"
+    out, err, status = cli("run", Gem.ruby, "--cwd", sibling, "--", "-e", probe, "--", *args)
+    assert status.success?, out + err
+    assert_equal args, JSON.parse(File.read(marker))
+  end
+
+  def test_argument_directory_uses_the_same_lock_as_the_working_directory
+    lock = configure_lock
+    sibling = argument_sibling
+    File.open(lock, "w") do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      out, err, status = cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", "--cd=#{@repo}")
+      refute status.success?
+      assert_empty out
+      assert_equal "harnex: refused: #{@repo} is leased (lock #{File.basename(lock)} held); argument \"--cd=#{@repo}\" targets this checkout\n", err
+    end
     assert_no_launch
   end
 
@@ -282,6 +336,8 @@ class LeaseFenceTest < Minitest::Test
     lease(checkout: @repo)
     task_root = File.join(@tmp, "task-root")
     assert_refused cli("preflight", "pi", "--cwd", @repo, "--task-root", task_root)
+    assert_refused cli("preflight", Gem.ruby, "--cwd", @tmp, "--task-root", task_root, "--", "--cd=#{@repo}"),
+                   argument: "--cd=#{@repo}"
     refute_path_exists task_root
     assert_no_launch
   end
@@ -295,6 +351,17 @@ class LeaseFenceTest < Minitest::Test
       assert_refused cli("reply", "finished", "--no-wait", "Follow up", cwd: @repo, env: { EXEMPT_ENV => @repo })
       assert_equal lane, JSON.parse(File.read(record))
     end
+    refute_path_exists @tmux_log
+  end
+
+  def test_reply_checks_a_directory_argument_before_mutating_lane_state
+    lease(checkout: @repo)
+    sibling = argument_sibling
+    lane = { "name" => "finished", "kind" => "delegate", "state" => "done", "repo_root" => @repo,
+             "run_root" => @repo, "cwd" => sibling, "agent_session_id" => @repo, "turns" => 1 }
+    record = record_lane(lane)
+    assert_refused cli("reply", "finished", "--no-wait", "Follow up", cwd: sibling), argument: @repo
+    assert_equal lane, JSON.parse(File.read(record))
     refute_path_exists @tmux_log
   end
 
@@ -586,6 +653,12 @@ class LeaseFenceTest < Minitest::Test
     lane_file
   end
 
+  def argument_sibling
+    sibling = File.join(@tmp, "argument-sibling")
+    git("worktree", "add", "-qb", "argument-sibling", sibling)
+    sibling
+  end
+
   def prepare_land(root)
     side = File.join(@tmp, "landing")
     git("worktree", "add", "-qb", "harnex/landing", side, dir: root)
@@ -637,10 +710,11 @@ class LeaseFenceTest < Minitest::Test
     "harnex: refused: #{checkout} is leased (#{file}); launch from another worktree or pass a cwd outside it"
   end
 
-  def assert_refused((out, err, status), **options)
+  def assert_refused((out, err, status), argument: nil, **options)
     assert_empty out
     refute status.success?
-    assert_equal refusal(**options) + "\n", err
+    detail = argument ? "; argument #{argument.inspect} targets this checkout" : ""
+    assert_equal refusal(**options) + detail + "\n", err
   end
 
   def assert_no_launch

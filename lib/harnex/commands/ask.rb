@@ -98,11 +98,13 @@ module Harnex
     # `harnex reply ID "..."` follows up with the worker's context.
     def ask_once(question, model, id)
       cwd = File.expand_path(@options[:cwd] || Dir.pwd)
-      Leases.with_admission(cwd) do |admission|
+      child_args = ["--no-approve"]
+      child_args += ["--tools", READ_ONLY_TOOLS] unless @options[:write]
+      Leases.with_admission(cwd, argv: child_args, argv_cwd: cwd) do |admission|
         cwd = admission.physical(cwd)
         id ||= "pi-ask-#{SecureRandom.hex(2)}"
         lane = register_lane(id, model, cwd)
-        stdout, status = launch(question, model, id, cwd, admission)
+        stdout, status = launch(question, model, id, cwd, child_args, admission)
         result = parse_result(stdout)
         if !result.empty?
           Lanes.settle(lane, result["turn_result"] || {}, status.exitstatus)
@@ -126,7 +128,7 @@ module Harnex
       )
     end
 
-    def launch(question, model, id, cwd, admission)
+    def launch(question, model, id, cwd, child_args, admission)
       argv = @harnex_command + ["run", "pi", "--id", id]
       argv += @options[:detach] ? ["--detach"] : ["--tmux", id]
       argv += ["--cwd", cwd]
@@ -143,8 +145,7 @@ module Harnex
       argv += ["--wait-timeout", @options[:timeout].to_s] if @options[:timeout]
       argv += ["--model", model] if model
       argv += ["--effort", @options[:effort]] if @options[:effort]
-      argv += ["--", "--no-approve"]
-      argv += ["--tools", READ_ONLY_TOOLS] unless @options[:write]
+      argv += ["--", *child_args]
       admission.capture_run(argv, capture_stderr: false)
     end
 

@@ -410,7 +410,7 @@ module Harnex
   end
 
   def active_session_ids(repo_root)
-    active_sessions(repo_root).map { |session| session["id"].to_s.downcase }.to_set
+    active_sessions(repo_root, prune: false).map { |session| session["id"].to_s.downcase }.to_set
   end
 
   def generate_id(repo_root)

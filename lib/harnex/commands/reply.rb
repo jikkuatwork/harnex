@@ -75,10 +75,12 @@ module Harnex
     end
 
     def relaunch(lane, message)
-      Leases.with_admission(lane["worktree"] || lane.fetch("cwd"), repo: lane.values_at("repo_root", "run_root")) do |admission|
-        child_args = []
-        child_args += ["--session", lane["agent_session_id"]] if lane["agent_session_id"]
-        child_args += ["--tools", Ask::READ_ONLY_TOOLS] if lane["read_only"]
+      cwd = lane["worktree"] || lane.fetch("cwd")
+      child_args = []
+      child_args += ["--session", lane["agent_session_id"]] if lane["agent_session_id"]
+      child_args += ["--tools", Ask::READ_ONLY_TOOLS] if lane["read_only"]
+      Leases.with_admission(cwd, repo: lane.values_at("repo_root", "run_root"),
+                           argv: child_args, argv_cwd: cwd) do |admission|
         unless lane["agent_session_id"]
           @err.puts("harnex reply: no Pi session recorded for #{lane['name']}; the worker starts without its earlier context")
         end

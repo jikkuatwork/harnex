@@ -19,8 +19,10 @@ into that checkout while the runner is using it.
   fails closed; dead PIDs are ignored and unreadable leases protect main.
 - [x] Refuse launches through CLI and MCP, including `reply` when restarting a
   worker. Check lexical and physical paths and use the admitted physical
-  paths for panes, workers, and worktree creation. Recheck completion hooks
-  before spawning in the worker directory.
+  paths for panes, workers, and worktree creation. Check existing directories
+  in child arguments and option values for every adapter, including generic
+  programs, without blocking file arguments or prose. Recheck completion
+  hooks before spawning in the worker directory.
 - [x] Check containment for both `land`'s target and the lane worktree before
   committing or merging. Exempt only `land` into the holder's own checkout;
   strip exemption variables from workers. Follow-ups to a live worker,

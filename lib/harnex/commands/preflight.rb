@@ -192,7 +192,7 @@ module Harnex
       project = launcher.project_path(child_args)
       project_cwd = File.expand_path(project, cwd) if project
       targets = [cwd, task_root, project_cwd].compact
-      admission = Leases.admit!(*targets)
+      admission = Leases.admit!(*targets, argv: child_args, argv_cwd: cwd)
       cwd = admission.physical(cwd)
       task_root = admission.physical(task_root)
       child_args = launcher.bind_project_path(child_args, admission.physical(project_cwd)) if project_cwd

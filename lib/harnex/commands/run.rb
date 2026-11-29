@@ -247,13 +247,13 @@ module Harnex
       validate_required_attribution!
 
       repo_root = resolve_run_root(cli_name, child_args)
+      @options[:id] ||= Harnex.generate_id(repo_root)
       child_args = check_checkout_lease!(cli_name, child_args, repo_root)
       repo_root = @lease_admission.physical(repo_root)
       launch_ack&.close
       acknowledge_tmux_admission(tmux_token) if tmux_token
       validate_repo_phase_policy!(repo_root)
       @options[:artifact_report] = resolve_artifact_report(repo_root)
-      @options[:id] ||= Harnex.generate_id(repo_root)
       validate_unique_id!(repo_root)
       validate_live_parent_guard!(repo_root)
       effective_child_args = apply_context(child_args)
@@ -508,7 +508,8 @@ module Harnex
       worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
       project = adapter.project_path(child_args)
       project_cwd = project ? File.expand_path(project, worker_cwd) : worker_cwd
-      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, project_cwd, repo: repo_root)
+      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, project_cwd, repo: repo_root,
+                                      argv: apply_context(child_args), argv_cwd: worker_cwd)
       @pane_cwd = @lease_admission.physical(pane_cwd)
       @worker_cwd = @lease_admission.physical(worker_cwd)
       @hook_cwd = @lease_admission.physical(project_cwd)

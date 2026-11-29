@@ -37,7 +37,7 @@ module Harnex
         !@locks.empty?
       end
 
-      def lock!(path, checkout)
+      def lock!(path, checkout, detail: "")
         return if @locks.key?(path)
 
         label = Leases.one_line(File.basename(path))
@@ -48,9 +48,9 @@ module Harnex
 
         @locks[path] = io
       rescue Errno::EWOULDBLOCK, Errno::EAGAIN
-        raise Refused, "refused: #{checkout} is leased (lock #{label} held)"
+        raise Refused, "refused: #{checkout} is leased (lock #{label} held)#{detail}"
       rescue SystemCallError, IOError
-        raise Refused, "refused: #{checkout}: cannot open or acquire lease lock #{label}"
+        raise Refused, "refused: #{checkout}: cannot open or acquire lease lock #{label}#{detail}"
       ensure
         io&.close unless @locks.key?(path)
       end
@@ -118,10 +118,14 @@ module Harnex
     # `repo` is discovery context, not a writer target. Each merge pair is
     # [merge target, lane worktree]; only a merge into the holder's own
     # checkout (not into a nested repo or out of the holder's tree) is exempt.
-    def admit!(*targets, repo: nil, merges: [])
+    # `argv`, when supplied, adds existing directory targets relative to the
+    # worker's admitted physical cwd. Keep their spelling for diagnostics.
+    def admit!(*targets, repo: nil, merges: [], argv: nil, argv_cwd: nil)
       contexts = Array(repo).compact
       admission = Admission.new(targets + merges.flatten + contexts)
-      launches = targets.flat_map { |path| admission.path_forms(path) }.uniq
+      arguments = argv ? directory_arguments(argv, admission.physical(argv_cwd)) : {}
+      launches = targets.flat_map { |path| admission.path_forms(path) }
+      launches = (launches + arguments.values.flatten).uniq
       lands = merges.map do |root, worktree|
         [admission.path_forms(root), worktree ? admission.path_forms(worktree) : []]
       end
@@ -154,7 +158,7 @@ module Harnex
               # live lease actually exempts every operation that touches it.
               next if hint && !blocks?(entry, scope_forms, launches, lands) && live?(hint)
 
-              admission.lock!(File.join(common, lock), one_line(scope))
+              admission.lock!(File.join(common, lock), one_line(scope), detail: argument_detail(arguments, scope_forms))
             end
           end
 
@@ -162,11 +166,12 @@ module Harnex
           next unless document && live?(document)
 
           checkout = document.fetch("checkout")
-          next unless blocks?(entry, path_forms(checkout), launches, lands)
+          checkout_forms = path_forms(checkout)
+          next unless blocks?(entry, checkout_forms, launches, lands)
 
           name += " is unreadable" if unreadable
           raise Refused, "refused: #{one_line(checkout)} is leased (#{one_line(name)}); " \
-                         "launch from another worktree or pass a cwd outside it"
+                         "launch from another worktree or pass a cwd outside it#{argument_detail(arguments, checkout_forms)}"
         end
       end
       admission.exempt_names.uniq!
@@ -174,6 +179,40 @@ module Harnex
       admission
     ensure
       admission&.close unless admitted
+    end
+
+    def directory_arguments(argv, cwd)
+      argv.each_with_object({}) do |argument, directories|
+        flag, equals, value = argument.partition("=")
+        candidates = [argument]
+        candidates << value if !equals.empty? && flag.b.match?(/\A--?[^-\s][^\s]*\z/)
+        forms = candidates.flat_map { |candidate| argument_directory_forms(candidate, cwd) }.uniq
+        directories[argument] = forms unless forms.empty?
+      end
+    end
+
+    def argument_directory_forms(value, cwd)
+      return [] if value.empty?
+
+      # Preserve symlink semantics for `..` as well as the lexical expansion.
+      raw = if value.start_with?(File::SEPARATOR)
+              value
+            elsif value.start_with?("~")
+              home, separator, rest = value.partition(File::SEPARATOR)
+              File.expand_path(home, cwd) + separator + rest
+            else
+              File.join(cwd, value)
+            end
+      [raw, File.expand_path(raw)].uniq.flat_map do |path|
+        File.directory?(path) ? path_forms(path) : []
+      end
+    rescue ArgumentError, SystemCallError
+      []
+    end
+
+    def argument_detail(arguments, checkout_forms)
+      match = arguments.find { |_argument, forms| inside?(forms, checkout_forms) }
+      match ? "; argument #{match.first.inspect} targets this checkout" : ""
     end
 
     def read_lease(path, main)
