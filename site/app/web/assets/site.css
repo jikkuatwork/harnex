@@ -462,8 +462,6 @@ footer.foot {
 footer.foot .wrap { display: flex; flex-wrap: wrap; gap: 0.6rem 3ch; align-items: center; justify-content: space-between; }
 footer.foot a { color: var(--dim); border: 0; }
 footer.foot a:hover { color: var(--accent); }
-footer.foot .holm { display: inline-flex; align-items: center; gap: 0.8ch; }
-footer.foot .holm svg { width: 15px; height: 15px; }
 footer.foot .links { display: flex; flex-wrap: wrap; gap: 0.4rem 2.4ch; }
 footer.foot [hidden] { display: none; }
 
