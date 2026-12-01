@@ -189,13 +189,11 @@ module Harnex
 
     def run_probe(adapter, child_args, id:, cwd:, task_root:, commit:)
       launcher = Harnex.build_adapter(adapter, child_args)
-      project = launcher.project_path(child_args)
-      project_cwd = File.expand_path(project, cwd) if project
-      targets = [cwd, task_root, project_cwd].compact
-      admission = Leases.admit!(*targets, argv: child_args, argv_cwd: cwd)
+      admission = Leases.admit!(cwd, task_root, argv: child_args, argv_cwd: cwd,
+                                project_arg: launcher.project_argument(child_args), subcommand: launcher.subcommand_index(child_args))
       cwd = admission.physical(cwd)
       task_root = admission.physical(task_root)
-      child_args = launcher.bind_project_path(child_args, admission.physical(project_cwd)) if project_cwd
+      child_args = admission.argv
       yield cwd if block_given?
       token = "harnex-preflight-token-#{SecureRandom.hex(6)}"
       gate = "echo harnex-preflight-#{SecureRandom.hex(4)}"

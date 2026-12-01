@@ -171,6 +171,18 @@ class LeaseFenceTest < Minitest::Test
     assert_no_launch
   end
 
+  def test_opencode_subcommand_is_not_a_project_even_if_a_directory_has_that_name
+    lease(checkout: @repo)
+    side = argument_sibling
+    File.symlink(@repo, File.join(side, "run"))
+    opencode = File.join(@tmp, "bin", "opencode")
+    File.write(opencode, "#!/bin/sh\n[ \"$1\" = run ] && [ \"$2\" = prompt ]\n")
+    out, err, status = cli("run", opencode, "--cwd", side, "--", "run", "prompt")
+    assert status.success?, out + err
+    assert_refused cli("run", opencode, "--cwd", side, "--", "run", "--dir=#{@repo}", "prompt"),
+                   argument: "--dir=#{@repo}"
+  end
+
   def test_generic_directory_arguments_are_refused_before_tmux
     lease(checkout: @repo)
     sibling = argument_sibling
@@ -187,6 +199,19 @@ class LeaseFenceTest < Minitest::Test
                      argument: args.last
     end
     assert_no_launch
+  end
+
+  def test_chained_git_directories_are_resolved_in_order
+    lease(checkout: @repo)
+    side = argument_sibling
+    Dir.mkdir(File.join(side, "nested"))
+    out, err, status = cli("run", "git", "--cwd", @tmp, "--", "-C", "argument-sibling", "-C", "nested",
+                           "rev-parse", "--show-toplevel")
+    assert status.success?, out + err
+    assert_includes out, side
+    assert_refused cli("run", "git", "--tmux", "--cwd", side, "--", "-C", "nested", "-C", "../../repo", "status"),
+                   argument: "../../repo"
+    refute_path_exists @tmux_log
   end
 
   def test_context_is_checked_if_it_forms_an_actual_directory_argument
@@ -296,6 +321,21 @@ class LeaseFenceTest < Minitest::Test
     end
     runner.stub(:validate_repo_phase_policy!, retarget) { capture_io { assert_equal 0, runner.run } }
     assert_equal safe, File.read(marker)
+  end
+
+  def test_foreground_argv_uses_the_admitted_physical_directories
+    lease(checkout: @repo)
+    side = argument_sibling
+    link = File.join(@tmp, "argument-link")
+    File.symlink(side, link)
+    marker = File.join(@tmp, "argv.json")
+    probe = "require 'json'; File.write(#{marker.inspect}, JSON.generate(ARGV))"
+    args = [link, "--cd=#{link}", "-C#{link}", "--cwd", link]
+    runner = Harnex::Runner.new([Gem.ruby, "--cwd", @tmp, "--", "-e", probe, "--", *args])
+    runner.stub(:validate_repo_phase_policy!, ->(_) { File.unlink(link); File.symlink(@repo, link) }) do
+      capture_io { assert_equal 0, runner.run }
+    end
+    assert_equal [side, "--cd=#{side}", "-C#{side}", "--cwd", side], JSON.parse(File.read(marker))
   end
 
   def test_worktree_creation_uses_the_admitted_physical_destination

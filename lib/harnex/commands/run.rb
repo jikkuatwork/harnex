@@ -248,7 +248,8 @@ module Harnex
 
       repo_root = resolve_run_root(cli_name, child_args)
       @options[:id] ||= Harnex.generate_id(repo_root)
-      child_args = check_checkout_lease!(cli_name, child_args, repo_root)
+      effective_child_args = check_checkout_lease!(cli_name, child_args, repo_root)
+      child_args = effective_child_args.take(child_args.length)
       repo_root = @lease_admission.physical(repo_root)
       launch_ack&.close
       acknowledge_tmux_admission(tmux_token) if tmux_token
@@ -256,7 +257,6 @@ module Harnex
       @options[:artifact_report] = resolve_artifact_report(repo_root)
       validate_unique_id!(repo_root)
       validate_live_parent_guard!(repo_root)
-      effective_child_args = apply_context(child_args)
       adapter = Harnex.build_adapter(cli_name, effective_child_args)
       adapter.configure_version_probe(cwd: @worker_cwd, env: stripped_lease_env)
       @options[:detach] = true if @options[:tmux]
@@ -506,15 +506,18 @@ module Harnex
       adapter = Harnex.build_adapter(cli_name, child_args)
       pane_cwd = @options[:cwd] || @launch_cwd
       worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
-      project = adapter.project_path(child_args)
-      project_cwd = project ? File.expand_path(project, worker_cwd) : worker_cwd
-      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, project_cwd, repo: repo_root,
-                                      argv: apply_context(child_args), argv_cwd: worker_cwd)
+      argv = apply_context(child_args)
+      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, repo: repo_root, argv: argv, argv_cwd: worker_cwd,
+                                      project_arg: adapter.project_argument(child_args), subcommand: adapter.subcommand_index(child_args))
       @pane_cwd = @lease_admission.physical(pane_cwd)
       @worker_cwd = @lease_admission.physical(worker_cwd)
-      @hook_cwd = @lease_admission.physical(project_cwd)
+      @hook_cwd = @lease_admission.project_cwd || @worker_cwd
       @history_cwd = @options[:root] ? @lease_admission.physical(repo_root) : @pane_cwd
-      project ? adapter.bind_project_path(child_args, @hook_cwd) : child_args
+      bound = @lease_admission.argv
+      if @options[:context] && bound.last != argv.last
+        raise Leases::Refused, "refused: cannot bind a directory-valued context argument"
+      end
+      bound
     rescue Config::ConfigError => e
       raise OptionParser::InvalidOption, "harnex run: invalid config #{e.message}"
     end

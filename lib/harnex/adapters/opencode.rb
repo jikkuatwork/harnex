@@ -2,6 +2,8 @@ module Harnex
   module Adapters
     class Opencode < Base
       VALUE_OPTIONS = %w[-m --model -s --session --agent --prompt --log-level --hostname --port --mdns-domain --cors].freeze
+      SUBCOMMANDS = %w[acp agent attach auth completion db debug export generate github import mcp models plugin
+                       pr run serve session stats uninstall upgrade web].freeze
       SUBMIT_DELAY_MS = 75
       SUBMIT_DELAY_PER_KB_MS = 50
       EXIT_SIGNAL_DELAY_MS = 100
@@ -23,41 +25,44 @@ module Harnex
         project_path(argv) || Dir.pwd
       end
 
-      def project_path(argv)
-        arg = project_argument(argv)
-        argv[arg[0]].delete_prefix(arg[1]) if arg
-      end
-
-      def bind_project_path(argv, physical_path)
-        arg = project_argument(argv)
-        return argv unless arg
-
-        index, prefix = arg
-        argv.dup.tap { |bound| bound[index] = "#{prefix}#{physical_path}" }
-      end
-
       def project_argument(argv)
-        positional = nil
+        project_and_subcommand(argv).first
+      end
+
+      def subcommand_index(argv)
+        project_and_subcommand(argv).last
+      end
+
+      def project_and_subcommand(argv)
+        explicit = positional = subcommand = nil
         index = 0
         while index < argv.length
-          arg = argv[index].to_s
+          arg = argv[index]
           case arg
           when "--dir"
-            next_value = argv[index + 1]
-            return [index + 1, ""] if next_value && !next_value.to_s.strip.empty?
-            break
+            index += 1
+            explicit ||= [index, ""] unless argv[index].to_s.strip.empty?
           when /\A--dir=.+\z/
-            return [index, "--dir="]
+            explicit ||= [index, "--dir="]
+          when "--"
+            positional ||= [index + 1, ""] if !subcommand && argv[index + 1]
+            break
           when *VALUE_OPTIONS
             index += 1
           else
-            positional ||= [index, ""] unless arg.start_with?("-")
+            if !positional && !subcommand && !arg.start_with?("-")
+              if SUBCOMMANDS.include?(arg)
+                subcommand = index
+              else
+                positional = [index, ""]
+              end
+            end
           end
           index += 1
         end
-        positional
+        [explicit || positional, subcommand]
       end
-      private :project_argument
+      private :project_and_subcommand
 
       def input_state(screen_text)
         @screen_seen ||= !screen_text.to_s.empty?

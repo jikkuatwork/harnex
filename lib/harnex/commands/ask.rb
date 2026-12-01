@@ -104,7 +104,7 @@ module Harnex
         cwd = admission.physical(cwd)
         id ||= "pi-ask-#{SecureRandom.hex(2)}"
         lane = register_lane(id, model, cwd)
-        stdout, status = launch(question, model, id, cwd, child_args, admission)
+        stdout, status = launch(question, model, id, cwd, admission.argv, admission)
         result = parse_result(stdout)
         if !result.empty?
           Lanes.settle(lane, result["turn_result"] || {}, status.exitstatus)

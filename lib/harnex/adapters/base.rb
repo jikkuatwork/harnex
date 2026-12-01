@@ -32,13 +32,25 @@ module Harnex
       end
 
       # An explicit agent project path may differ from the process cwd.
-      # Return nil when the adapter works in its spawn directory.
-      def project_path(_argv)
+      # Identify it as [argv index, option prefix], or nil.
+      def project_argument(_argv)
         nil
       end
 
-      def bind_project_path(argv, _physical_path)
-        argv
+      def subcommand_index(_argv)
+        nil
+      end
+
+      def project_path(argv)
+        index, prefix = project_argument(argv)
+        argv[index].delete_prefix(prefix) if index
+      end
+
+      def bind_project_path(argv, physical_path)
+        index, prefix = project_argument(argv)
+        return argv unless index
+
+        argv.dup.tap { |bound| bound[index] = prefix + physical_path }
       end
 
       # Vendor of the underlying agent — populates DISPATCH meta.agent_provider.

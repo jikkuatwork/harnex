@@ -85,7 +85,7 @@ module Harnex
           @err.puts("harnex reply: no Pi session recorded for #{lane['name']}; the worker starts without its earlier context")
         end
         Lanes.launch(lane, @harnex_command, context_args: ["--context", message], admission: admission,
-                     child_args: child_args, wait: @options[:wait], timeout: @options[:timeout])
+                     child_args: admission.argv, wait: @options[:wait], timeout: @options[:timeout])
       end
     end
 

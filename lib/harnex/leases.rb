@@ -6,7 +6,7 @@ module Harnex
     private_constant :Unreadable, :ACK_FD
 
     class Admission
-      attr_reader :exempt_names
+      attr_reader :exempt_names, :argv, :project_cwd
 
       def initialize(paths)
         # Take one physical snapshot per input. Use it for both the fence and
@@ -31,6 +31,13 @@ module Harnex
 
       def path_forms(path)
         [File.expand_path(path), physical(path)].uniq
+      end
+
+      def inspect_argv(argv, cwd, project_arg, subcommand)
+        @argv, arguments, ambiguous = Leases.directory_arguments(argv, physical(cwd), project_arg, subcommand)
+        index, prefix = project_arg if project_arg
+        @project_cwd = @argv.fetch(index).delete_prefix(prefix) if index
+        [arguments, ambiguous]
       end
 
       def locked?
@@ -118,14 +125,14 @@ module Harnex
     # `repo` is discovery context, not a writer target. Each merge pair is
     # [merge target, lane worktree]; only a merge into the holder's own
     # checkout (not into a nested repo or out of the holder's tree) is exempt.
-    # `argv`, when supplied, adds existing directory targets relative to the
-    # worker's admitted physical cwd. Keep their spelling for diagnostics.
-    def admit!(*targets, repo: nil, merges: [], argv: nil, argv_cwd: nil)
+    # `argv`, when supplied, adds directory targets and binds them to the
+    # physical paths checked here. Keep original spelling for diagnostics.
+    def admit!(*targets, repo: nil, merges: [], argv: nil, argv_cwd: nil, project_arg: nil, subcommand: nil)
       contexts = Array(repo).compact
       admission = Admission.new(targets + merges.flatten + contexts)
-      arguments = argv ? directory_arguments(argv, admission.physical(argv_cwd)) : {}
+      arguments, ambiguous = argv ? admission.inspect_argv(argv, argv_cwd, project_arg, subcommand) : [[], nil]
       launches = targets.flat_map { |path| admission.path_forms(path) }
-      launches = (launches + arguments.values.flatten).uniq
+      launches = (launches + arguments.flat_map(&:last)).uniq
       lands = merges.map do |root, worktree|
         [admission.path_forms(root), worktree ? admission.path_forms(worktree) : []]
       end
@@ -186,6 +193,8 @@ module Harnex
                          "launch from another worktree or pass a cwd outside it#{argument_detail(arguments, checkout_forms)}"
         end
       end
+      raise Refused, "refused: cannot bind ambiguous directory argument #{ambiguous.inspect}" if ambiguous
+
       admission.exempt_names.uniq!
       admitted = true
       admission
@@ -193,21 +202,56 @@ module Harnex
       admission&.close unless admitted
     end
 
-    def directory_arguments(argv, cwd)
-      argv.each_with_object({}) do |argument, directories|
+    CWD_OPTIONS = %w[-C --cd --cwd --chdir --directory --dir].freeze
+
+    def directory_arguments(argv, cwd, project_arg, subcommand)
+      bound = argv.dup
+      directories = []
+      ambiguous = nil
+      takes_cwd = false
+      argv.each_with_index do |argument, index|
+        changes_cwd = takes_cwd
+        project = project_arg && project_arg.first == index
+        takes_cwd = !changes_cwd && !project && CWD_OPTIONS.include?(argument)
+        next if index == subcommand || (argument == "--" && !project && !changes_cwd) || takes_cwd
+
         flag, equals, value = argument.partition("=")
-        candidates = [argument]
-        candidates << value if !equals.empty? && flag.b.match?(/\A--?[^-\s][^\s]*\z/)
-        candidates << argument.byteslice(2..) if argument.b.match?(/\A-[A-Za-z](.+)\z/)
-        forms = candidates.flat_map { |candidate| argument_directory_forms(candidate, cwd) }.uniq
-        directories[argument] = forms unless forms.empty?
+        candidates = [["", argument]]
+        if project
+          prefix = project_arg.last
+          candidates = [[prefix, argument.delete_prefix(prefix)]]
+        elsif !changes_cwd
+          candidates << [flag + equals, value] if !equals.empty? && flag.b.match?(/\A--?[^-\s][^\s]*\z/)
+          candidates << [argument.byteslice(0, 2), argument.byteslice(2..)] if argument.b.match?(/\A-[A-Za-z].+\z/)
+        end
+
+        bindings = candidates.filter_map do |prefix, dir|
+          physical, forms = argument_directory(dir, cwd, required: project)
+          next if forms.empty?
+
+          directories << [argument, forms]
+          [prefix, physical]
+        end
+        next if bindings.empty?
+
+        prefix, physical = bindings.first
+        if bindings.size > 1 || !physical || (!project && !changes_cwd && prefix.empty? && argument.start_with?("-"))
+          ambiguous ||= argument
+        else
+          bound[index] = prefix + physical
+          # E.g. git -C subdir -C ../other: the second directory is relative
+          # to the first, not to the process's launch directory.
+          cwd = physical if changes_cwd || CWD_OPTIONS.include?(prefix.delete_suffix("="))
+        end
       end
+      [bound, directories, ambiguous]
     end
 
-    def argument_directory_forms(value, cwd)
-      return [] if value.empty?
+    def argument_directory(value, cwd, required:)
+      return [nil, []] if value.empty?
 
-      # Preserve symlink semantics for `..` as well as the lexical expansion.
+      # Preserve symlink semantics for `..`, but check the lexical expansion
+      # too; some CLIs normalize a path before handing it to the OS.
       raw = if value.start_with?(File::SEPARATOR)
               value
             elsif value.start_with?("~")
@@ -216,11 +260,26 @@ module Harnex
             else
               File.join(cwd, value)
             end
-      [raw, File.expand_path(raw)].uniq.flat_map do |path|
-        File.directory?(path) ? path_forms(path) : []
+      lexical = File.expand_path(raw)
+      physical = required ? physical_path(raw) : directory_realpath(raw)
+      raise Refused, "refused: cannot resolve project directory #{value.inspect}" if required && !physical
+
+      forms = physical ? [lexical, physical] : []
+      if raw != lexical && (alternate = directory_realpath(lexical))
+        forms.concat([lexical, alternate])
       end
+      [physical, forms.uniq]
     rescue ArgumentError, SystemCallError
-      []
+      raise Refused, "refused: cannot resolve project directory #{value.inspect}" if required
+
+      [nil, []]
+    end
+
+    def directory_realpath(path)
+      physical = File.realpath(path)
+      physical if File.directory?(physical)
+    rescue SystemCallError
+      nil
     end
 
     def argument_detail(arguments, checkout_forms)
