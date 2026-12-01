@@ -15,6 +15,7 @@ require "digest"
 require "erb"
 require "fileutils"
 require "json"
+require "tmpdir"
 require "open3"
 require "kramdown"
 require "kramdown-parser-gfm"
@@ -139,7 +140,10 @@ def cli_help(*args)
   out, status = Open3.capture2e(Gem.ruby, "-I", File.join(ROOT, "lib"), File.join(ROOT, "bin/harnex"), *args)
   raise "harnex #{args.join(' ')} failed:\n#{out}" unless status.success?
 
-  out.rstrip
+  # Help text expands the builder's home and temp folders; publish them generically.
+  # A plain /tmp is left alone: help examples use it literally.
+  out = out.gsub(Dir.tmpdir, "$TMPDIR") unless Dir.tmpdir == "/tmp"
+  out.gsub(Dir.home, "~").rstrip
 end
 
 def cli_reference_html

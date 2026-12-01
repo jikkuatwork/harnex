@@ -72,6 +72,104 @@ The allowlist must be an array of non-empty strings. Policy must be `warn` or
   each lane's recorded path and branch, so changing the templates does not
   strand lanes already started. See [Lanes](lanes.md).
 
+## Leases
+
+An unattended runner that owns a checkout can declare lease files in
+`.harnex/config.json`:
+
+```json
+{
+  "leases": [
+    {"file": "runner.lease", "exempt_env": "RUNNER_CHECKOUT", "lock": "runner.lock"}
+  ]
+}
+```
+
+`file` is a plain filename (not a path, `.` or `..`) in the Git common
+directory shared by the worktrees. Supported layouts are a normal checkout
+with a `.git` directory plus linked sibling worktrees, and a `.bare` Git
+repository plus sibling worktrees. Put the declaration in the main checkout
+(the checkout of the bare repo's `HEAD` branch in the `.bare` layout) so
+linked worktrees can discover it without their own config. If Harnex finds
+a declaration but cannot verify the layout, it refuses, naming the lease
+and the holder PID if known. **Without an applicable declaration, the fence
+does not change launch arguments, Git environment, history, or receipts.**
+
+The holder writes a JSON object such as `{"checkout":"/path/to/checkout","pid":1234}`.
+`checkout` must be absolute. The lease is live while its positive integer PID
+exists (`kill(0, pid)`; permission denied counts as live). If `pid` is omitted,
+the lease stays live until the file is removed. A missing file or dead PID
+alone does not block admission. An unreadable or invalid file protects the
+main checkout instead and never grants a holder exemption.
+
+A live lease refuses CLI and MCP launches whose physical worker cwd is in the
+leased checkout: `run`, `delegate`, `ask` (even read-only), and `reply` when
+restarting a worker. This includes the computed worktree destination and
+explicit directory options `-C`, `--cwd`, `--cwd=`, and OpenCode's `--dir`.
+Harnex uses the admitted physical cwd and does not rewrite unrelated tokens.
+For Git, `-C` combined with relative `--work-tree` or `--git-dir` is refused
+under a declaration. Explicit receipt and claims paths are checked, and
+completion hooks are re-admitted before spawning. `land` checks both the
+merge target and the lane worktree (which may still need a commit). Live
+follow-ups, `send`, inspection, stopping, and explicit `discard` are unchanged.
+
+Sibling worktrees remain usable. Automatic cleanup skips leased worktrees;
+a failed `delegate` launch rechecks before rollback and prints the recovery
+path if it keeps the worktree. A session attributed to a leased checkout
+records its chosen dispatch stream: if repo-local history would write into
+that checkout, both rows go to `harnex history --global`, and terminal status
+can find the routed end row even if repo-local history exists.
+
+Only under a declaration, Harnex removes `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_COMMON_DIR`, and injected `GIT_CONFIG_*` entries that
+set `core.worktree`. Workers and receipt/commit observers use the same Git
+environment; other Git config, including `safe.directory`, credentials, SSH
+and author settings, is preserved.
+
+Optional `exempt_env` must match `[A-Z_][A-Z0-9_]*`. Set a dedicated variable
+whose value resolves to the checkout in a readable live lease. This permits
+only `land` **into that exact checkout**, not a launch or a merge into a
+nested repository. Harnex strips the configured exemption from workers under
+the declaration.
+
+### Coordinating admission with a lock
+
+Optional `lock` is a second plain filename in the Git common directory. Use
+one stable lock file per protected checkout; neither side should remove or
+replace the lock file. The holder takes an exclusive `flock` **before** using
+the checkout or changing the lease. Harnex takes a non-blocking shared lock
+before checking the live lease and holds it through worker startup, hook
+spawn, or the merge. For tmux, the outer runner releases its lock once the
+pane's runner has checked admission itself or has exited; it does not wait
+for worker registration. Harnex refuses if the exclusive lock is held,
+except for the holder's exempt `land`, which uses the holder's existing
+exclusive lock and does not take a shared one. Child programs do not inherit
+lock handles.
+
+The lock covers the checkout containing the declaration if the lease file is
+absent. To lock a different checkout, declare the entry there or leave its
+stable `checkout` in the lease file (with a dead PID when inactive) so Harnex
+can route the lock before the holder publishes a live lease. Do not move a
+lock's scope as part of acquisition. Work outside that checkout does not take
+its lock. Without a `leases` declaration, there is no fence.
+
+### Known limits
+
+- Harnex binds the resolved cwd at launch but does not guard later symlink
+  swaps elsewhere or pin the filesystem objects behind that path.
+- `HARNEX_STATE_DIR` must be outside all leased checkouts. Harnex does not
+  admit each write under its state root.
+- Nested adapter verbs, arbitrary positional paths, shell commands and other
+  sources of a tool's working directory are not interpreted by the fence.
+- Preflight checks the `--task-root` directory itself before launch; it does
+  not check each output file or re-admit cleanup.
+- Other Git layouts (including separate Git dirs and arbitrary bare repos)
+  are unsupported under a declaration. Broken metadata can hide a declaration
+  stored in another checkout; a Git marker alone is not a reason to refuse.
+- A lease does not stop existing workers or fence commands outside Harnex.
+  If a lease appears after a session chose its history stream, Harnex skips
+  writes it can no longer admit rather than splitting the stream.
+
 ## Events, output, and receipt retention
 
 Per-session event JSONL, output transcripts, and generated proof receipts live

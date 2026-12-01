@@ -12,17 +12,17 @@
 <meta property="og:description" content="Every release, newest first.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://harnex.zyt.app/changelog">
-<meta property="og:image" content="https://harnex.zyt.app/assets/og.png?v=b40f90eaea">
+<meta property="og:image" content="https://harnex.zyt.app/assets/og.png?v=af26ed2666">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="harnex: Pi workers as tools for you and your coding agents, beside a terminal running harnex delegate and harnex land">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://harnex.zyt.app/assets/og.png?v=b40f90eaea">
+<meta name="twitter:image" content="https://harnex.zyt.app/assets/og.png?v=af26ed2666">
 <link rel="alternate" type="text/markdown" href="/changelog.md">
 <link rel="preload" href="/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=b40f90eaea">
-<script src="/assets/theme.js?v=b40f90eaea"></script>
+<link rel="stylesheet" href="/assets/site.css?v=af26ed2666">
+<script src="/assets/theme.js?v=af26ed2666"></script>
 </head>
 <body>
 <a class="skip" href="#main">skip to content</a>
@@ -38,7 +38,7 @@
     <a href="/changelog" aria-current="page"><span class="ix">6:</span>changelog</a>
   </nav>
   <div class="right">
-    <span class="ver">v0.30.2</span>
+    <span class="ver">v0.31.0</span>
     <button class="theme" type="button" aria-label="Change theme">theme:auto</button>
     <a href="https://github.com/jikkuatwork/harnex" aria-label="Source on GitHub" rel="noopener">src</a>
   </div>
@@ -76,6 +76,30 @@
     <article class="doc">
       <p class="crumb"><a href="/docs/">docs</a> / changelog</p>
       <h1>Changelog</h1>
+<h2 id="unreleased"><a class="anchor" href="#unreleased">[Unreleased]</a></h2>
+
+<h2 id="0310---2026-12-01--1140-pm--0800"><a class="anchor" href="#0310---2026-12-01--1140-pm--0800">[0.31.0] - 2026-12-01 | 11:40 PM | +0800</a></h2>
+
+<p>Holm’s parallel flights can fence their checkouts against stray lanes (#103).</p>
+
+<h3 id="added"><a class="anchor" href="#added">Added</a></h3>
+
+<ul>
+  <li><strong>Checkout leases</strong> (#103): opt-in fencing for <code>.git</code> checkouts with linked
+sibling worktrees and <code>.bare</code> layouts. CLI and MCP refuse new workers and
+restarts in a leased checkout, and only the holder can <code>land</code> into it. The
+fence binds physical cwd and explicit directory options, strips only Git
+checkout redirects and the holder exemption, and checks receipt/claims
+destinations. Leased worktrees are skipped by cleanup and launch rollback;
+sibling history is routed to one recorded stream outside the lease. No
+applicable declaration means no behavior change. See <a href="/docs/configuration">configuration</a>.</li>
+</ul>
+
+<p><strong>Known limits:</strong> The fence guards against accidental lanes in a leased
+checkout, not hostile local setups. A pre-planted symlink at <code>.git/info/exclude</code>
+and a separate checkout pointing directly at the main checkout’s <code>.git</code> are
+out of scope.</p>
+
 <h2 id="0302---2026-11-21--0200-am--0800"><a class="anchor" href="#0302---2026-11-21--0200-am--0800">[0.30.2] - 2026-11-21 | 02:00 AM | +0800</a></h2>
 
 <p>First run on a Mac (Holm’s M4 host): #99.</p>
@@ -152,7 +176,7 @@ lane’s result lists messages from anyone but the lane’s owner and its own
 shows the answers it replaced first, the original task’s report among them.</li>
 </ul>
 
-<h3 id="added"><a class="anchor" href="#added">Added</a></h3>
+<h3 id="added-1"><a class="anchor" href="#added-1">Added</a></h3>
 
 <ul>
   <li><code>.harnex/config.json</code> <code>lanes</code> templates put worktree lanes where the repo
@@ -183,7 +207,7 @@ The next <code>delegate</code> under the same name also clears a record left thi
 by 0.29.0.</li>
 </ul>
 
-<h3 id="added-1"><a class="anchor" href="#added-1">Added</a></h3>
+<h3 id="added-2"><a class="anchor" href="#added-2">Added</a></h3>
 
 <ul>
   <li><code>harnex delegate --phase NAME</code> and <code>harnex ask --phase NAME</code> tag a lane
@@ -322,7 +346,7 @@ usage friction apart from worker failures harnex reported properly.</li>
 <p>Owner-authorized local-only release (#87): fixes from the first full 0.25.0
 eval round (28/28 pass).</p>
 
-<h3 id="added-2"><a class="anchor" href="#added-2">Added</a></h3>
+<h3 id="added-3"><a class="anchor" href="#added-3">Added</a></h3>
 
 <ul>
   <li><code>harnex land</code> with no name, and the MCP <code>land</code> tool without <code>names</code>,
@@ -377,7 +401,7 @@ none. S6 accepts <code>tmux capture-pane</code> as checking on a worker.</li>
 
 <p>Owner-authorized local-only release (#87): fixes from the 0.23.0 agent evals.</p>
 
-<h3 id="added-3"><a class="anchor" href="#added-3">Added</a></h3>
+<h3 id="added-4"><a class="anchor" href="#added-4">Added</a></h3>
 
 <ul>
   <li><strong>What a worker is doing now.</strong> The live activity snapshot records the
@@ -416,7 +440,7 @@ a broken model);</li>
 
 <p>Owner-authorized local-only release (#87).</p>
 
-<h3 id="added-4"><a class="anchor" href="#added-4">Added</a></h3>
+<h3 id="added-5"><a class="anchor" href="#added-5">Added</a></h3>
 
 <ul>
   <li><code>harnex mcp</code>: a stdio MCP server exposing <code>ask</code>, <code>delegate</code>, <code>result</code>,
@@ -452,7 +476,7 @@ version-manager shim or client cwd is involved.</li>
 <p>Owner-authorized local-only release (no RubyGems publication); breaking
 changes allowed (#87). Plan: <code>koder/plans/39_agent_smoothness.md</code>.</p>
 
-<h3 id="added-5"><a class="anchor" href="#added-5">Added</a></h3>
+<h3 id="added-6"><a class="anchor" href="#added-6">Added</a></h3>
 
 <ul>
   <li><strong>Lanes: a small agent-facing layer over Pi workers.</strong>
@@ -517,7 +541,7 @@ workers usable as a Claude Code subagent type (#86 slice 1): the <code>gpt</code
 (kept in <code>~/Projects/pi/.claude/agents/gpt.md</code>) relays briefs through
 <code>harnex ask</code> and needs <code>ask --resume</code> to outlast the 10-minute Bash cap.</p>
 
-<h3 id="added-6"><a class="anchor" href="#added-6">Added</a></h3>
+<h3 id="added-7"><a class="anchor" href="#added-7">Added</a></h3>
 
 <ul>
   <li><code>harnex ask --resume ID --repo ROOT [--timeout DUR]</code> (#86): keep waiting on
@@ -569,7 +593,7 @@ end to end) is now tested through Pi or adapter-neutral fakes.</li>
 (GPT-backed) workers usable as native tools from Claude Code sessions and
 subagents (#85), driven by live Claude-subagent stress runs.</p>
 
-<h3 id="added-7"><a class="anchor" href="#added-7">Added</a></h3>
+<h3 id="added-8"><a class="anchor" href="#added-8">Added</a></h3>
 
 <ul>
   <li><code>harnex ask "QUESTION"</code>: one blocking call that hands a question to a Pi
@@ -625,7 +649,7 @@ plain prompt, and follow-ups are counted for the turn they joined.</li>
 <p>Owner-authorized local-only release (no RubyGems publication). Closes the
 subagent-orchestration gaps found by Holm Queues 159/160 (#79-#84).</p>
 
-<h3 id="added-8"><a class="anchor" href="#added-8">Added</a></h3>
+<h3 id="added-9"><a class="anchor" href="#added-9">Added</a></h3>
 
 <ul>
   <li><code>harnex run --context-file PATH [--context-section TEXT]</code> sends a brief from
@@ -672,7 +696,7 @@ so long briefs no longer hit tmux’s command-length limit.</li>
 
 <p>Owner-authorized local-only release (no RubyGems publication).</p>
 
-<h3 id="added-9"><a class="anchor" href="#added-9">Added</a></h3>
+<h3 id="added-10"><a class="anchor" href="#added-10">Added</a></h3>
 
 <ul>
   <li><code>harnex watch --owner [ID]</code>: one owner-scoped stream of compact JSON lines
@@ -694,7 +718,7 @@ panel consumers.</li>
 
 <p>Owner-authorized local-only release (no RubyGems publication).</p>
 
-<h3 id="added-10"><a class="anchor" href="#added-10">Added</a></h3>
+<h3 id="added-11"><a class="anchor" href="#added-11">Added</a></h3>
 
 <ul>
   <li><code>harnex watch --stall-after DUR</code> (and <code>wait --until done --stall-after DUR</code>)
@@ -712,7 +736,7 @@ most recent turn-start/model/tool event during an active turn
 <p>Owner-authorized local-only release. Owner decision (2026-10-18): Harnex is
 installed locally and is not published to RubyGems.</p>
 
-<h3 id="added-11"><a class="anchor" href="#added-11">Added</a></h3>
+<h3 id="added-12"><a class="anchor" href="#added-12">Added</a></h3>
 
 <ul>
   <li>Final gates: <code>harnex run --final-gate '&lt;cmd&gt;'</code> (repeatable; or meta
@@ -782,7 +806,7 @@ leaked by other suites, and the detached on-done smoke waits for teardown.</li>
 
 <p>Owner-authorized local-only release; public publication, tag and push remain deferred.</p>
 
-<h3 id="added-12"><a class="anchor" href="#added-12">Added</a></h3>
+<h3 id="added-13"><a class="anchor" href="#added-13">Added</a></h3>
 
 <ul>
   <li>Pi RPC receipts now attest built-in <code>bash</code> commands: bounded command text,
@@ -837,7 +861,7 @@ exit-grace probes. A private observer process enforces the monotonic cap without
 stopping the worker; late results cannot override timeout (#71).</li>
 </ul>
 
-<h3 id="added-13"><a class="anchor" href="#added-13">Added</a></h3>
+<h3 id="added-14"><a class="anchor" href="#added-14">Added</a></h3>
 
 <ul>
   <li>Opt-in <code>wait/watch --heartbeat DUR</code> streams flushed diagnostics on stderr while
@@ -857,7 +881,7 @@ cleanup preserves accepted proof. Doctor exposes versioned capabilities (#71).</
 tag, and push are deferred; later publication must use the exact verified gem
 built from this commit rather than rebuilding version 0.13.0.</p>
 
-<h3 id="added-14"><a class="anchor" href="#added-14">Added</a></h3>
+<h3 id="added-15"><a class="anchor" href="#added-15">Added</a></h3>
 
 <ul>
   <li>Dispatch telemetry now has an opt-in local archive bridge. A stable sidecar
@@ -889,7 +913,7 @@ Existing typed markers and optional <code>--on-done</code> hooks remain compatib
 
 <h2 id="0120---2026-09-03--1009-am--ist"><a class="anchor" href="#0120---2026-09-03--1009-am--ist">[0.12.0] - 2026-09-03 | 10:09 AM | IST</a></h2>
 
-<h3 id="added-15"><a class="anchor" href="#added-15">Added</a></h3>
+<h3 id="added-16"><a class="anchor" href="#added-16">Added</a></h3>
 
 <ul>
   <li>Registered sessions now atomically publish a typed completion marker under
@@ -948,7 +972,7 @@ minimal response fixtures still validate, so no Codex adapter behavior
 changes.</li>
 </ul>
 
-<h3 id="added-16"><a class="anchor" href="#added-16">Added</a></h3>
+<h3 id="added-17"><a class="anchor" href="#added-17">Added</a></h3>
 
 <ul>
   <li><code>harnex doctor --adapter pi</code> statically verifies the Pi RPC version;
@@ -993,7 +1017,7 @@ after <code>0.10.0</code> removed the upstream telemetry mirror. The canonical
 <code>.harnex/dispatch.jsonl</code> stream remains the only writer; this release adds
 operator tooling to prove and repair that stream without schema migration.</p>
 
-<h3 id="added-17"><a class="anchor" href="#added-17">Added</a></h3>
+<h3 id="added-18"><a class="anchor" href="#added-18">Added</a></h3>
 
 <ul>
   <li><code>harnex telemetry assert-canonical</code> validates the canonical dispatch stream
@@ -1066,7 +1090,7 @@ rows, and <code>summary_out</code> no longer appears in <code>harnex status --js
 carries <code>mirror_path</code>.</li>
 </ul>
 
-<h3 id="added-18"><a class="anchor" href="#added-18">Added</a></h3>
+<h3 id="added-19"><a class="anchor" href="#added-19">Added</a></h3>
 
 <ul>
   <li><strong>Harness-authored observed-state receipts</strong> (#64): every dispatch now writes
@@ -1124,7 +1148,7 @@ dispatch/receipt files are excluded.</li>
 from a default destination to an explicit mirror, and retention/phase policy add
 operator-visible behavior.</p>
 
-<h3 id="added-19"><a class="anchor" href="#added-19">Added</a></h3>
+<h3 id="added-20"><a class="anchor" href="#added-20">Added</a></h3>
 
 <ul>
   <li><strong>Price-table cost for token-reporting adapters</strong> (#63, plan 33
@@ -1217,7 +1241,7 @@ untouched — legacy rows remain available for forensics.</li>
 <p>Minor bump: two behavior changes below (<code>wait --until done</code> exit codes,
 <code>--attempt-kind retry</code> now requiring <code>--parent-dispatch-id</code>).</p>
 
-<h3 id="added-20"><a class="anchor" href="#added-20">Added</a></h3>
+<h3 id="added-21"><a class="anchor" href="#added-21">Added</a></h3>
 
 <ul>
   <li>Dispatch-start records (#62): every dispatch appends a durable
@@ -1263,7 +1287,7 @@ to checkers resolving the physical path.</li>
 
 <h2 id="0714---2026-07-15--1006-pm--ist"><a class="anchor" href="#0714---2026-07-15--1006-pm--ist">[0.7.14] - 2026-07-15 | 10:06 PM | IST</a></h2>
 
-<h3 id="added-21"><a class="anchor" href="#added-21">Added</a></h3>
+<h3 id="added-22"><a class="anchor" href="#added-22">Added</a></h3>
 
 <ul>
   <li><code>harnex run</code> now accepts opt-in orchestration metadata flags
@@ -1307,7 +1331,7 @@ no-delta work, while report-shaped JSON printed in final prose is ignored.</li>
 
 <h2 id="0713---2026-07-15--1224-pm--ist"><a class="anchor" href="#0713---2026-07-15--1224-pm--ist">[0.7.13] - 2026-07-15 | 12:24 PM | IST</a></h2>
 
-<h3 id="added-22"><a class="anchor" href="#added-22">Added</a></h3>
+<h3 id="added-23"><a class="anchor" href="#added-23">Added</a></h3>
 
 <ul>
   <li>Dispatch summaries now include a stable additive <code>context</code> block with
@@ -1356,7 +1380,7 @@ no-summary process exit case.</li>
 
 <h2 id="0711---2026-07-10--1114-pm--ist"><a class="anchor" href="#0711---2026-07-10--1114-pm--ist">[0.7.11] - 2026-07-10 | 11:14 PM | IST</a></h2>
 
-<h3 id="added-23"><a class="anchor" href="#added-23">Added</a></h3>
+<h3 id="added-24"><a class="anchor" href="#added-24">Added</a></h3>
 
 <ul>
   <li>Dispatch summaries now include top-level additive <code>agent</code> and <code>reliability</code>
@@ -1383,7 +1407,7 @@ and a sample queue grouping snippet.</li>
 
 <h2 id="0710---2026-07-10--1057-pm--ist"><a class="anchor" href="#0710---2026-07-10--1057-pm--ist">[0.7.10] - 2026-07-10 | 10:57 PM | IST</a></h2>
 
-<h3 id="added-24"><a class="anchor" href="#added-24">Added</a></h3>
+<h3 id="added-25"><a class="anchor" href="#added-25">Added</a></h3>
 
 <ul>
   <li><code>harnex run --artifact-report PATH</code> / <code>--validation-report PATH</code> now expose a
@@ -1411,7 +1435,7 @@ crashing or changing the wrapped process exit code.</li>
 
 <h2 id="079---2026-07-10--1033-pm--ist"><a class="anchor" href="#079---2026-07-10--1033-pm--ist">[0.7.9] - 2026-07-10 | 10:33 PM | IST</a></h2>
 
-<h3 id="added-25"><a class="anchor" href="#added-25">Added</a></h3>
+<h3 id="added-26"><a class="anchor" href="#added-26">Added</a></h3>
 
 <ul>
   <li><code>harnex run</code> now accepts wrapper-level <code>--cwd DIR</code> and <code>--root DIR</code> options.
@@ -1440,7 +1464,7 @@ messages during harnex root probing.</li>
 
 <h2 id="078---2026-06-13--0845-pm--ist"><a class="anchor" href="#078---2026-06-13--0845-pm--ist">[0.7.8] - 2026-06-13 | 08:45 PM | IST</a></h2>
 
-<h3 id="added-26"><a class="anchor" href="#added-26">Added</a></h3>
+<h3 id="added-27"><a class="anchor" href="#added-27">Added</a></h3>
 
 <ul>
   <li><code>harnex watch --id &lt;id&gt; --until done</code> now provides a native work-terminal
@@ -1482,7 +1506,7 @@ transport disconnects.</li>
 
 <h2 id="076---2026-06-09--1259-am--ist"><a class="anchor" href="#076---2026-06-09--1259-am--ist">[0.7.6] - 2026-06-09 | 12:59 AM | IST</a></h2>
 
-<h3 id="added-27"><a class="anchor" href="#added-27">Added</a></h3>
+<h3 id="added-28"><a class="anchor" href="#added-28">Added</a></h3>
 
 <ul>
   <li><code>harnex status --json</code> now exposes work-level completion fields (<code>done</code>,
@@ -1504,7 +1528,7 @@ sessions, durable terminal summaries, and timeout/artifact verification.</li>
 
 <h2 id="075---2026-05-26--0518-pm--ist"><a class="anchor" href="#075---2026-05-26--0518-pm--ist">[0.7.5] - 2026-05-26 | 05:18 PM | IST</a></h2>
 
-<h3 id="added-28"><a class="anchor" href="#added-28">Added</a></h3>
+<h3 id="added-29"><a class="anchor" href="#added-29">Added</a></h3>
 
 <ul>
   <li><code>Harnex::TerminalStatus</code> now resolves durable terminal dispatch state from
@@ -1528,7 +1552,7 @@ summary rows.</li>
 
 <h2 id="074---2026-05-25--0845-am--ist"><a class="anchor" href="#074---2026-05-25--0845-am--ist">[0.7.4] - 2026-05-25 | 08:45 AM | IST</a></h2>
 
-<h3 id="added-29"><a class="anchor" href="#added-29">Added</a></h3>
+<h3 id="added-30"><a class="anchor" href="#added-30">Added</a></h3>
 
 <ul>
   <li>First-class <code>pi</code> structured adapter (<code>Harnex::Adapters::Pi</code>) for
@@ -1552,7 +1576,7 @@ usage and the <code>--</code> child-flag pattern.</li>
 
 <h2 id="073---2026-05-13--0143-pm--ist"><a class="anchor" href="#073---2026-05-13--0143-pm--ist">[0.7.3] - 2026-05-13 | 01:43 PM | IST</a></h2>
 
-<h3 id="added-30"><a class="anchor" href="#added-30">Added</a></h3>
+<h3 id="added-31"><a class="anchor" href="#added-31">Added</a></h3>
 
 <ul>
   <li><code>harnex run codex --fast</code> now opts Codex app-server runs into
@@ -1611,7 +1635,7 @@ runtime cwd. Closes a regression where cross-repo dispatches
 terminal row only to the global fallback, never to repo A.</li>
 </ul>
 
-<h3 id="added-31"><a class="anchor" href="#added-31">Added</a></h3>
+<h3 id="added-32"><a class="anchor" href="#added-32">Added</a></h3>
 
 <ul>
   <li><code>harnex doctor --sweep</code> reports read-only harnex/tmux session drift,
@@ -1640,7 +1664,7 @@ prose containing a marker word was misread as a state transition.</p>
   </li>
 </ul>
 
-<h3 id="added-32"><a class="anchor" href="#added-32">Added</a></h3>
+<h3 id="added-33"><a class="anchor" href="#added-33">Added</a></h3>
 
 <ul>
   <li>Dispatch summaries now preserve declared brief budget metadata
@@ -1651,7 +1675,7 @@ record rough terminal measurements (<code>lines_changed</code>, <code>output_lin
 
 <h2 id="070---2026-05-08"><a class="anchor" href="#070---2026-05-08">[0.7.0] - 2026-05-08</a></h2>
 
-<h3 id="added-33"><a class="anchor" href="#added-33">Added</a></h3>
+<h3 id="added-34"><a class="anchor" href="#added-34">Added</a></h3>
 
 <ul>
   <li><code>harnex run</code> now appends one terminal dispatch record to
@@ -1715,7 +1739,7 @@ detailed notes to the durable tracking document that owns them.</li>
 
 <h2 id="065--2026-05-07"><a class="anchor" href="#065--2026-05-07">[0.6.5] — 2026-05-07</a></h2>
 
-<h3 id="added-34"><a class="anchor" href="#added-34">Added</a></h3>
+<h3 id="added-35"><a class="anchor" href="#added-35">Added</a></h3>
 
 <ul>
   <li><code>harnex run --auto-stop</code> for one-shot <code>--context</code> dispatches.
@@ -1783,7 +1807,7 @@ remains the default for autonomous worker dispatches and structured
 observability.</li>
 </ul>
 
-<h3 id="added-35"><a class="anchor" href="#added-35">Added</a></h3>
+<h3 id="added-36"><a class="anchor" href="#added-36">Added</a></h3>
 
 <ul>
   <li>JSON-RPC adapter: classify sub-5s pre-turn exits as <code>boot_failure</code>
@@ -1860,7 +1884,7 @@ Removal still scheduled for 0.7.0 per the 0.6.1 deprecation note.</li>
 
 <h2 id="061--2026-05-06"><a class="anchor" href="#061--2026-05-06">[0.6.1] — 2026-05-06</a></h2>
 
-<h3 id="added-36"><a class="anchor" href="#added-36">Added</a></h3>
+<h3 id="added-37"><a class="anchor" href="#added-37">Added</a></h3>
 
 <ul>
   <li><code>harnex agents-guide [topic]</code> exposes dispatch, chain, buddy,
@@ -1934,7 +1958,7 @@ meta) tracks the broader pivot.</li>
 
 <h2 id="050--2026-05-01"><a class="anchor" href="#050--2026-05-01">0.5.0 — 2026-05-01</a></h2>
 
-<h3 id="added-37"><a class="anchor" href="#added-37">Added</a></h3>
+<h3 id="added-38"><a class="anchor" href="#added-38">Added</a></h3>
 
 <ul>
   <li><code>harnex run --meta '&lt;JSON&gt;'</code> — per-dispatch metadata intake captured into
@@ -2041,10 +2065,10 @@ were confusing the prompt detector, leaving sessions stuck in
       <a href="/llms.txt">llms.txt</a>
       <a id="analytics" href="#" hidden>analytics</a>
     </span>
-    <span>MIT · harnex 0.30.2</span>
+    <span>MIT · harnex 0.31.0</span>
   </div>
 </footer>
-<script src="/assets/site.js?v=b40f90eaea" defer></script>
-<script src="/assets/feedback.js?v=b40f90eaea" data-project="6jyd3ya4" data-origin="https://feedback.zyt.app" data-color="#a55f0a" data-theme="auto" data-label="feedback" async></script>
+<script src="/assets/site.js?v=af26ed2666" defer></script>
+<script src="/assets/feedback.js?v=af26ed2666" data-project="6jyd3ya4" data-origin="https://feedback.zyt.app" data-color="#a55f0a" data-theme="auto" data-label="feedback" async></script>
 </body>
 </html>

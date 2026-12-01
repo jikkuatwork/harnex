@@ -12,17 +12,17 @@
 <meta property="og:description" content=".harnex/config.json: phases, retention and telemetry settings.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://harnex.zyt.app/docs/configuration">
-<meta property="og:image" content="https://harnex.zyt.app/assets/og.png?v=b40f90eaea">
+<meta property="og:image" content="https://harnex.zyt.app/assets/og.png?v=af26ed2666">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="harnex: Pi workers as tools for you and your coding agents, beside a terminal running harnex delegate and harnex land">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://harnex.zyt.app/assets/og.png?v=b40f90eaea">
+<meta name="twitter:image" content="https://harnex.zyt.app/assets/og.png?v=af26ed2666">
 <link rel="alternate" type="text/markdown" href="/docs/configuration.md">
 <link rel="preload" href="/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=b40f90eaea">
-<script src="/assets/theme.js?v=b40f90eaea"></script>
+<link rel="stylesheet" href="/assets/site.css?v=af26ed2666">
+<script src="/assets/theme.js?v=af26ed2666"></script>
 </head>
 <body>
 <a class="skip" href="#main">skip to content</a>
@@ -38,7 +38,7 @@
     <a href="/changelog"><span class="ix">6:</span>changelog</a>
   </nav>
   <div class="right">
-    <span class="ver">v0.30.2</span>
+    <span class="ver">v0.31.0</span>
     <button class="theme" type="button" aria-label="Change theme">theme:auto</button>
     <a href="https://github.com/jikkuatwork/harnex" aria-label="Source on GitHub" rel="noopener">src</a>
   </div>
@@ -149,6 +149,105 @@ each lane’s recorded path and branch, so changing the templates does not
 strand lanes already started. See <a href="/docs/lanes">Lanes</a>.</li>
 </ul>
 
+<h2 id="leases"><a class="anchor" href="#leases">Leases</a></h2>
+
+<p>An unattended runner that owns a checkout can declare lease files in
+<code>.harnex/config.json</code>:</p>
+
+<div class="codeblock"><div class="head"><span>json</span></div><pre class="highlight"><code><span class="p">{</span><span class="w">
+  </span><span class="nl">"leases"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w">
+    </span><span class="p">{</span><span class="nl">"file"</span><span class="p">:</span><span class="w"> </span><span class="s2">"runner.lease"</span><span class="p">,</span><span class="w"> </span><span class="nl">"exempt_env"</span><span class="p">:</span><span class="w"> </span><span class="s2">"RUNNER_CHECKOUT"</span><span class="p">,</span><span class="w"> </span><span class="nl">"lock"</span><span class="p">:</span><span class="w"> </span><span class="s2">"runner.lock"</span><span class="p">}</span><span class="w">
+  </span><span class="p">]</span><span class="w">
+</span><span class="p">}</span><span class="w">
+</span></code></pre></div>
+
+<p><code>file</code> is a plain filename (not a path, <code>.</code> or <code>..</code>) in the Git common
+directory shared by the worktrees. Supported layouts are a normal checkout
+with a <code>.git</code> directory plus linked sibling worktrees, and a <code>.bare</code> Git
+repository plus sibling worktrees. Put the declaration in the main checkout
+(the checkout of the bare repo’s <code>HEAD</code> branch in the <code>.bare</code> layout) so
+linked worktrees can discover it without their own config. If Harnex finds
+a declaration but cannot verify the layout, it refuses, naming the lease
+and the holder PID if known. <strong>Without an applicable declaration, the fence
+does not change launch arguments, Git environment, history, or receipts.</strong></p>
+
+<p>The holder writes a JSON object such as <code>{"checkout":"/path/to/checkout","pid":1234}</code>.
+<code>checkout</code> must be absolute. The lease is live while its positive integer PID
+exists (<code>kill(0, pid)</code>; permission denied counts as live). If <code>pid</code> is omitted,
+the lease stays live until the file is removed. A missing file or dead PID
+alone does not block admission. An unreadable or invalid file protects the
+main checkout instead and never grants a holder exemption.</p>
+
+<p>A live lease refuses CLI and MCP launches whose physical worker cwd is in the
+leased checkout: <code>run</code>, <code>delegate</code>, <code>ask</code> (even read-only), and <code>reply</code> when
+restarting a worker. This includes the computed worktree destination and
+explicit directory options <code>-C</code>, <code>--cwd</code>, <code>--cwd=</code>, and OpenCode’s <code>--dir</code>.
+Harnex uses the admitted physical cwd and does not rewrite unrelated tokens.
+For Git, <code>-C</code> combined with relative <code>--work-tree</code> or <code>--git-dir</code> is refused
+under a declaration. Explicit receipt and claims paths are checked, and
+completion hooks are re-admitted before spawning. <code>land</code> checks both the
+merge target and the lane worktree (which may still need a commit). Live
+follow-ups, <code>send</code>, inspection, stopping, and explicit <code>discard</code> are unchanged.</p>
+
+<p>Sibling worktrees remain usable. Automatic cleanup skips leased worktrees;
+a failed <code>delegate</code> launch rechecks before rollback and prints the recovery
+path if it keeps the worktree. A session attributed to a leased checkout
+records its chosen dispatch stream: if repo-local history would write into
+that checkout, both rows go to <code>harnex history --global</code>, and terminal status
+can find the routed end row even if repo-local history exists.</p>
+
+<p>Only under a declaration, Harnex removes <code>GIT_DIR</code>, <code>GIT_WORK_TREE</code>,
+<code>GIT_INDEX_FILE</code>, <code>GIT_COMMON_DIR</code>, and injected <code>GIT_CONFIG_*</code> entries that
+set <code>core.worktree</code>. Workers and receipt/commit observers use the same Git
+environment; other Git config, including <code>safe.directory</code>, credentials, SSH
+and author settings, is preserved.</p>
+
+<p>Optional <code>exempt_env</code> must match <code>[A-Z_][A-Z0-9_]*</code>. Set a dedicated variable
+whose value resolves to the checkout in a readable live lease. This permits
+only <code>land</code> <strong>into that exact checkout</strong>, not a launch or a merge into a
+nested repository. Harnex strips the configured exemption from workers under
+the declaration.</p>
+
+<h3 id="coordinating-admission-with-a-lock"><a class="anchor" href="#coordinating-admission-with-a-lock">Coordinating admission with a lock</a></h3>
+
+<p>Optional <code>lock</code> is a second plain filename in the Git common directory. Use
+one stable lock file per protected checkout; neither side should remove or
+replace the lock file. The holder takes an exclusive <code>flock</code> <strong>before</strong> using
+the checkout or changing the lease. Harnex takes a non-blocking shared lock
+before checking the live lease and holds it through worker startup, hook
+spawn, or the merge. For tmux, the outer runner releases its lock once the
+pane’s runner has checked admission itself or has exited; it does not wait
+for worker registration. Harnex refuses if the exclusive lock is held,
+except for the holder’s exempt <code>land</code>, which uses the holder’s existing
+exclusive lock and does not take a shared one. Child programs do not inherit
+lock handles.</p>
+
+<p>The lock covers the checkout containing the declaration if the lease file is
+absent. To lock a different checkout, declare the entry there or leave its
+stable <code>checkout</code> in the lease file (with a dead PID when inactive) so Harnex
+can route the lock before the holder publishes a live lease. Do not move a
+lock’s scope as part of acquisition. Work outside that checkout does not take
+its lock. Without a <code>leases</code> declaration, there is no fence.</p>
+
+<h3 id="known-limits"><a class="anchor" href="#known-limits">Known limits</a></h3>
+
+<ul>
+  <li>Harnex binds the resolved cwd at launch but does not guard later symlink
+swaps elsewhere or pin the filesystem objects behind that path.</li>
+  <li><code>HARNEX_STATE_DIR</code> must be outside all leased checkouts. Harnex does not
+admit each write under its state root.</li>
+  <li>Nested adapter verbs, arbitrary positional paths, shell commands and other
+sources of a tool’s working directory are not interpreted by the fence.</li>
+  <li>Preflight checks the <code>--task-root</code> directory itself before launch; it does
+not check each output file or re-admit cleanup.</li>
+  <li>Other Git layouts (including separate Git dirs and arbitrary bare repos)
+are unsupported under a declaration. Broken metadata can hide a declaration
+stored in another checkout; a Git marker alone is not a reason to refuse.</li>
+  <li>A lease does not stop existing workers or fence commands outside Harnex.
+If a lease appears after a session chose its history stream, Harnex skips
+writes it can no longer admit rather than splitting the stream.</li>
+</ul>
+
 <h2 id="events-output-and-receipt-retention"><a class="anchor" href="#events-output-and-receipt-retention">Events, output, and receipt retention</a></h2>
 
 <p>Per-session event JSONL, output transcripts, and generated proof receipts live
@@ -235,10 +334,10 @@ need a disposable local-state root.</p>
       <a href="/llms.txt">llms.txt</a>
       <a id="analytics" href="#" hidden>analytics</a>
     </span>
-    <span>MIT · harnex 0.30.2</span>
+    <span>MIT · harnex 0.31.0</span>
   </div>
 </footer>
-<script src="/assets/site.js?v=b40f90eaea" defer></script>
-<script src="/assets/feedback.js?v=b40f90eaea" data-project="6jyd3ya4" data-origin="https://feedback.zyt.app" data-color="#a55f0a" data-theme="auto" data-label="feedback" async></script>
+<script src="/assets/site.js?v=af26ed2666" defer></script>
+<script src="/assets/feedback.js?v=af26ed2666" data-project="6jyd3ya4" data-origin="https://feedback.zyt.app" data-color="#a55f0a" data-theme="auto" data-label="feedback" async></script>
 </body>
 </html>

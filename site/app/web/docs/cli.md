@@ -1,4 +1,4 @@
-# CLI reference (harnex 0.30.2)
+# CLI reference (harnex 0.31.0)
 
 ```text
 harnex: Pi workers (GPT models) as tools for you and your agents.
@@ -229,7 +229,7 @@ Usage: harnex mcp                  Serve MCP over stdio (what MCP clients run)
 
 Exposes ask, delegate, result, reply, land, discard and lanes as native tools.
 install registers the server for Claude Code (`claude mcp add --scope user`)
-and Pi (/home/kodeman/.pi/agent/mcp.json, exposure direct). With neither flag it does both
+and Pi (~/.pi/agent/mcp.json, exposure direct). With neither flag it does both
 (each only when that CLI is installed). For Claude Code it also installs the
 `gpt` subagent at ~/.claude/agents/gpt.md unless one exists (--no-agent skips it).
 Restart running sessions afterwards.
