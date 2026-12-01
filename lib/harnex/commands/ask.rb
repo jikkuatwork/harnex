@@ -100,11 +100,11 @@ module Harnex
       cwd = File.expand_path(@options[:cwd] || Dir.pwd)
       child_args = ["--no-approve"]
       child_args += ["--tools", READ_ONLY_TOOLS] unless @options[:write]
-      Leases.with_admission(cwd, argv: child_args, argv_cwd: cwd) do |admission|
+      Leases.with_admission(cwd) do |admission|
         cwd = admission.physical(cwd)
         id ||= "pi-ask-#{SecureRandom.hex(2)}"
-        lane = register_lane(id, model, cwd)
-        stdout, status = launch(question, model, id, cwd, admission.argv, admission)
+        lane = register_lane(id, model, cwd, admission.env)
+        stdout, status = launch(question, model, id, cwd, child_args, admission)
         result = parse_result(stdout)
         if !result.empty?
           Lanes.settle(lane, result["turn_result"] || {}, status.exitstatus)
@@ -116,12 +116,12 @@ module Harnex
       end
     end
 
-    def register_lane(id, model, cwd)
+    def register_lane(id, model, cwd, env)
       if (other = Lanes.live_holder(id))
         raise OptionParser::InvalidArgument, "a worker named #{id} is working in #{other['repo_root']}; pick another --id"
       end
       Lanes.save(
-        "name" => id, "kind" => "ask", "repo_root" => Lanes.main_root(cwd) || cwd, "run_root" => run_root(cwd),
+        "name" => id, "kind" => "ask", "repo_root" => Lanes.main_root(cwd, env: env) || cwd, "run_root" => run_root(cwd),
         "cwd" => cwd, "read_only" => !@options[:write], "owner" => Harnex.ambient_owner_id,
         "requested_model" => model, "effort" => @options[:effort], "phase" => @options[:phase],
         "created_at" => Lanes.now, "launched_at" => Lanes.now, "state" => "running", "turns" => 0

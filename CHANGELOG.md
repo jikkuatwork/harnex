@@ -4,14 +4,16 @@
 
 ### Added
 
-- **Checkout leases** (#103): `.harnex/config.json` can declare Git-common-dir
-  leases and admission locks. CLI and MCP refuse launches, including worker
-  restarts, and merges that target a live leased checkout. Only `land` into
-  the holder's own checkout can use the optional environment exemption,
-  which is stripped from workers. Harnex pins admitted directory arguments,
-  fences explicit receipt and claims destinations, and checks completion
-  hooks separately. Sibling lanes skip leased worktree cleanup and use the
-  global dispatch stream when their attribution checkout is leased.
+- **Checkout leases** (#103): opt-in fencing for `.git` checkouts with linked
+  sibling worktrees and `.bare` layouts. CLI and MCP refuse new workers and
+  restarts in a leased checkout, and only the holder can `land` into it. The
+  fence binds physical cwd and explicit directory options, strips only Git
+  checkout redirects and the holder exemption, and checks receipt/claims
+  destinations. Leased worktrees are skipped by cleanup and launch rollback;
+  sibling history is routed to one recorded stream outside the lease. No
+  applicable declaration means no behavior change. Known limits: later symlink
+  swaps, state roots inside a lease, nested adapter verbs, preflight's
+  parent-directory output checks, and other Git layouts. See [configuration](docs/configuration.md).
 
 ## [0.30.2] - 2026-11-21 | 02:00 AM | +0800
 

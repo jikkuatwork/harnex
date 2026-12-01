@@ -36,21 +36,8 @@ module Harnex
     hen jay kit owl pug ram ray seal wasp yak
   ].freeze
 
-  # Explicit-checkout Git calls must not be redirected by the caller's Git
-  # subprocess environment, including command-scoped config injection.
-  CHECKOUT_GIT_VARS = %w[
-    GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH GIT_NAMESPACE GIT_REPLACE_REF_BASE
-    GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
-  ].freeze
-
-  def checkout_git_env
-    keys = ENV.keys.select { |key| CHECKOUT_GIT_VARS.include?(key) || key.start_with?("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_") }
-    keys.to_h { |key| [key, nil] }
-  end
-
-  def resolve_repo_root(path = Dir.pwd)
-    output, status = Open3.capture2(checkout_git_env, "git", "rev-parse", "--show-toplevel", chdir: path, err: File::NULL)
+  def resolve_repo_root(path = Dir.pwd, env: nil)
+    output, status = Open3.capture2(*(env ? [env] : []), "git", "rev-parse", "--show-toplevel", chdir: path, err: File::NULL)
     status.success? ? output.strip : File.expand_path(path)
   rescue StandardError
     File.expand_path(path)
@@ -60,12 +47,11 @@ module Harnex
   # must never show up as untracked work, in the checkout or its worktrees.
   # info/exclude in the common git dir is local to this clone and covers
   # every worktree; nothing tracked changes.
-  def ensure_git_excluded(repo_root, entry = ".harnex/")
-    root = File.realpath(repo_root)
-    common, status = Open3.capture2(checkout_git_env, "git", "-C", root, "rev-parse", "--git-common-dir", err: File::NULL)
+  def ensure_git_excluded(repo_root, entry = ".harnex/", env: nil)
+    common, status = Open3.capture2(*(env ? [env] : []), "git", "-C", repo_root.to_s, "rev-parse", "--git-common-dir", err: File::NULL)
     return false unless status.success?
 
-    path = File.join(File.expand_path(common.strip, root), "info", "exclude")
+    path = File.join(File.expand_path(common.strip, repo_root.to_s), "info", "exclude")
     existing = File.file?(path) ? File.read(path) : ""
     return true if existing.lines.map(&:strip).include?(entry)
 
@@ -156,13 +142,13 @@ module Harnex
     text.to_s.gsub(/\e\[[0-9;]*[a-zA-Z]/, "")
   end
 
-  def git_capture_start(repo_root, exclude_paths: [])
-    sha = git_output(repo_root, "rev-parse", "HEAD")
-    branch = git_output(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
+  def git_capture_start(repo_root, exclude_paths: [], env: nil)
+    sha = git_output(repo_root, "rev-parse", "HEAD", env: env)
+    branch = git_output(repo_root, "rev-parse", "--abbrev-ref", "HEAD", env: env)
     return {} if sha.empty? || branch.empty?
 
     excluded_paths = normalize_git_excluded_paths(exclude_paths)
-    worktree = git_worktree_snapshot(repo_root, exclude_paths: excluded_paths)
+    worktree = git_worktree_snapshot(repo_root, exclude_paths: excluded_paths, env: env)
     {
       sha: sha,
       branch: branch,
@@ -177,28 +163,28 @@ module Harnex
   # session start. Passing the full git_capture_start hash avoids treating an
   # unchanged pre-existing dirty tree as worker activity; a SHA string remains
   # supported for older callers.
-  def git_capture_end(repo_root, start, exclude_paths: nil)
+  def git_capture_end(repo_root, start, exclude_paths: nil, env: nil)
     start_capture = start.is_a?(Hash) ? start : {}
     start_sha = (start_capture[:sha] || start_capture["sha"] || start).to_s.strip
     return {} if start_sha.empty?
 
     excluded_paths ||= start_capture[:excluded_paths] || start_capture["excluded_paths"] || []
     excluded_paths = normalize_git_excluded_paths(excluded_paths)
-    end_sha = git_output(repo_root, "rev-parse", "HEAD")
+    end_sha = git_output(repo_root, "rev-parse", "HEAD", env: env)
     range = "#{start_sha}..#{end_sha}"
-    commits = Integer(git_output(repo_root, "rev-list", "--count", range))
-    committed_paths = git_null_paths(repo_root, "diff", "--name-only", "-z", range)
+    commits = Integer(git_output(repo_root, "rev-list", "--count", range, env: env))
+    committed_paths = git_null_paths(repo_root, "diff", "--name-only", "-z", range, env: env)
       .reject { |path| excluded_paths.include?(path) }
     committed_stats = if committed_paths.empty?
                         { loc_added: 0, loc_removed: 0 }
                       else
                         parse_git_numstat(
-                          git_output(repo_root, "diff", "--numstat", range, "--", *committed_paths.first(200))
+                          git_output(repo_root, "diff", "--numstat", range, "--", *committed_paths.first(200), env: env)
                         )
                       end
 
     start_worktree = start_capture[:worktree] || start_capture["worktree"]
-    end_worktree = git_worktree_snapshot(repo_root, exclude_paths: excluded_paths)
+    end_worktree = git_worktree_snapshot(repo_root, exclude_paths: excluded_paths, env: env)
     worktree_paths = changed_worktree_paths(start_worktree, end_worktree)
     tracked_worktree_paths = worktree_paths.select do |path|
       entry = end_worktree.fetch(:entries).fetch(path, nil)
@@ -208,7 +194,7 @@ module Harnex
                        { loc_added: 0, loc_removed: 0 }
                      else
                        parse_git_numstat(
-                         git_output(repo_root, "diff", "--numstat", end_sha, "--", *tracked_worktree_paths.first(200))
+                         git_output(repo_root, "diff", "--numstat", end_sha, "--", *tracked_worktree_paths.first(200), env: env)
                        )
                      end
     untracked_stats = untracked_worktree_stats(start_worktree, end_worktree, worktree_paths)
@@ -229,13 +215,13 @@ module Harnex
     {}
   end
 
-  def git_worktree_snapshot(repo_root, exclude_paths: [])
+  def git_worktree_snapshot(repo_root, exclude_paths: [], env: nil)
     excluded_paths = normalize_git_excluded_paths(exclude_paths)
     tracked_paths = (
-      git_null_paths(repo_root, "diff", "--name-only", "-z") +
-      git_null_paths(repo_root, "diff", "--cached", "--name-only", "-z")
+      git_null_paths(repo_root, "diff", "--name-only", "-z", env: env) +
+      git_null_paths(repo_root, "diff", "--cached", "--name-only", "-z", env: env)
     ).uniq.reject { |path| excluded_paths.include?(path) }
-    untracked_paths = git_null_paths(repo_root, "ls-files", "--others", "--exclude-standard", "-z")
+    untracked_paths = git_null_paths(repo_root, "ls-files", "--others", "--exclude-standard", "-z", env: env)
       .reject { |path| excluded_paths.include?(path) }
     entries = {}
     tracked_paths.each do |path|
@@ -339,8 +325,8 @@ module Harnex
     end
   end
 
-  def git_null_paths(repo_root, *args)
-    output, _stderr, status = Open3.capture3("git", "-C", repo_root.to_s, *args)
+  def git_null_paths(repo_root, *args, env: nil)
+    output, _stderr, status = Open3.capture3(*(env ? [env] : []), "git", "-C", repo_root.to_s, *args)
     raise "git #{args.join(' ')} failed" unless status.success?
 
     output.split("\0").reject(&:empty?)
@@ -410,7 +396,7 @@ module Harnex
   end
 
   def active_session_ids(repo_root)
-    active_sessions(repo_root, prune: false).map { |session| session["id"].to_s.downcase }.to_set
+    active_sessions(repo_root).map { |session| session["id"].to_s.downcase }.to_set
   end
 
   def generate_id(repo_root)
@@ -533,8 +519,8 @@ module Harnex
     "#{repo_key(repo_root)}--#{slug}"
   end
 
-  def active_sessions(repo_root = nil, id: nil, cli: nil, prune: true)
-    FileUtils.mkdir_p(SESSIONS_DIR) if prune
+  def active_sessions(repo_root = nil, id: nil, cli: nil)
+    FileUtils.mkdir_p(SESSIONS_DIR)
     pattern =
       if repo_root
         File.join(SESSIONS_DIR, "#{repo_key(repo_root)}--*.json")
@@ -554,11 +540,11 @@ module Harnex
 
         session
       else
-        FileUtils.rm_f(path) if prune
+        FileUtils.rm_f(path)
         nil
       end
     rescue JSON::ParserError
-      FileUtils.rm_f(path) if prune
+      FileUtils.rm_f(path)
       nil
     rescue Errno::ENOENT
       # A peer session finalized between the glob and the read. Treat it as
@@ -583,8 +569,8 @@ module Harnex
     false
   end
 
-  def read_registry(repo_root, id = DEFAULT_ID, cli: nil, prune: true)
-    sessions = active_sessions(repo_root, id: id, cli: cli, prune: prune)
+  def read_registry(repo_root, id = DEFAULT_ID, cli: nil)
+    sessions = active_sessions(repo_root, id: id, cli: cli)
     return nil unless sessions.length == 1
 
     sessions.first
@@ -724,8 +710,8 @@ module Harnex
     )
   end
 
-  def git_output(repo_root, *args)
-    stdout, _stderr, status = Open3.capture3("git", "-C", repo_root.to_s, *args)
+  def git_output(repo_root, *args, env: nil)
+    stdout, _stderr, status = Open3.capture3(*(env ? [env] : []), "git", "-C", repo_root.to_s, *args)
     raise "git #{args.join(' ')} failed" unless status.success?
 
     stdout.strip

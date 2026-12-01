@@ -19,9 +19,8 @@ module Harnex
 
       attr_reader :key
 
-      def initialize(key, extra_args = [], executable: key)
+      def initialize(key, extra_args = [])
         @key = key
-        @executable = executable
         @extra_args = extra_args.dup
       end
 
@@ -29,28 +28,6 @@ module Harnex
       # :stdio_jsonl_rpc; Session#run uses this to pick the I/O path.
       def transport
         :pty
-      end
-
-      # An explicit agent project path may differ from the process cwd.
-      # Identify it as [argv index, option prefix], or nil.
-      def project_argument(_argv)
-        nil
-      end
-
-      def subcommand_index(_argv)
-        nil
-      end
-
-      def project_path(argv)
-        index, prefix = project_argument(argv)
-        argv[index].delete_prefix(prefix) if index
-      end
-
-      def bind_project_path(argv, physical_path)
-        index, prefix = project_argument(argv)
-        return argv unless index
-
-        argv.dup.tap { |bound| bound[index] = prefix + physical_path }
       end
 
       # Vendor of the underlying agent — populates DISPATCH meta.agent_provider.
@@ -185,8 +162,7 @@ module Harnex
         Timeout.timeout(AGENT_VERSION_TIMEOUT_SECONDS) do
           options = { err: File::NULL, in: File::NULL }
           options[:chdir] = @version_probe_cwd if @version_probe_cwd
-          env = (@version_probe_env || {}).merge(Harnex.checkout_git_env)
-          stdout, status = Open3.capture2(env, cli, "--version", **options)
+          stdout, status = Open3.capture2(*(@version_probe_env ? [@version_probe_env] : []), cli, "--version", **options)
           return nil unless status.success?
 
           stdout.to_s.lines.first&.strip

@@ -55,7 +55,10 @@ module Harnex
       targets = lanes.filter_map do |lane|
         [lane.fetch("repo_root"), lane["worktree"]] if lane["branch"] && Lanes.open?(lane)
       end
-      Leases.with_admission(merges: targets) { |admission| lanes.map { |lane| land(lane, admission) }.max }
+      Leases.with_admission(merges: targets) do |admission|
+        @git_env = admission.env
+        lanes.map { |lane| land(lane, admission) }.max
+      end
     end
 
     private
@@ -89,11 +92,11 @@ module Harnex
       end
 
       committed = commit_leftovers(paths)
-      target, = Lanes.git(root, "branch", "--show-current")
-      _out, _err, merged = Lanes.git(root, "merge-base", "--is-ancestor", lane["branch"], "HEAD")
+      target, = git(root, "branch", "--show-current")
+      _out, _err, merged = git(root, "merge-base", "--is-ancestor", lane["branch"], "HEAD")
       unless merged
-        count, = Lanes.git(root, "rev-list", "--count", "HEAD..#{lane['branch']}")
-        _out, err, ok = Lanes.git(root, "merge", "--no-edit", lane["branch"])
+        count, = git(root, "rev-list", "--count", "HEAD..#{lane['branch']}")
+        _out, err, ok = git(root, "merge", "--no-edit", lane["branch"])
         unless ok
           conflicts = conflicted(root)
           return refuse(lane, "could not merge #{lane['branch']}: #{err.lines.last.to_s.strip}") if conflicts.empty?
@@ -104,7 +107,7 @@ module Harnex
         end
       end
 
-      removed, err = Lanes.remove_worktree(paths)
+      removed, err = Lanes.remove_worktree(paths, env: @git_env)
       return refuse(lane, "merged, but could not remove its worktree: #{err}") unless removed
 
       lane["state"] = "landed"
@@ -127,20 +130,24 @@ module Harnex
     end
 
     def commit_leftovers(lane)
-      return false unless lane["worktree"] && File.directory?(lane["worktree"]) && Lanes.dirty_paths(lane["worktree"]).any?
+      return false unless lane["worktree"] && File.directory?(lane["worktree"]) && Lanes.dirty_paths(lane["worktree"], env: @git_env).any?
 
-      Lanes.git(lane["worktree"], "add", "-A")
-      _out, _err, ok = Lanes.git(lane["worktree"], "commit", "-q", "-m", "harnex: uncommitted changes from lane #{lane['name']}")
+      git(lane["worktree"], "add", "-A")
+      _out, _err, ok = git(lane["worktree"], "commit", "-q", "-m", "harnex: uncommitted changes from lane #{lane['name']}")
       ok
     end
 
+    def git(dir, *args)
+      Lanes.git(dir, *args, env: @git_env)
+    end
+
     def git_dir(root)
-      dir, = Lanes.git(root, "rev-parse", "--absolute-git-dir")
+      dir, = git(root, "rev-parse", "--absolute-git-dir")
       dir
     end
 
     def conflicted(root)
-      out, = Lanes.git(root, "diff", "--name-only", "--diff-filter=U")
+      out, = git(root, "diff", "--name-only", "--diff-filter=U")
       out.lines.map(&:strip).reject(&:empty?)
     end
 

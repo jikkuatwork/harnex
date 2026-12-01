@@ -20,8 +20,8 @@ module Harnex
 
       attr_reader :initial_prompt, :last_completed_at
 
-      def initialize(extra_args = [], executable: "pi")
-        super("pi", extra_args, executable: executable)
+      def initialize(extra_args = [])
+        super("pi", extra_args)
         @initial_prompt = extract_initial_prompt(extra_args)
         @notification_handler = nil
         @disconnect_handler = nil
@@ -81,7 +81,7 @@ module Harnex
       end
 
       def base_command
-        [@executable, "--mode", "rpc"]
+        ["pi", "--mode", "rpc"]
       end
 
       TRUST_FLAGS = %w[--approve -a --no-approve -na].freeze

@@ -12,11 +12,11 @@ module Harnex
       latest_summary = nil
       latest_history = nil
 
-      # The canonical dispatch stream is the only source. Rows a prior
-      # release mirrored elsewhere are never read back, so a leftover mirror
-      # file on disk cannot resolve status from stale data.
-      history_paths(root).each do |path|
-        summary, history = scan_dispatch_path(path, normalized_id)
+      # A fenced run can deliberately use global history even when the
+      # repo already has a local stream. Only explicitly routed rows in
+      # global history may compete with local rows (not legacy mirrors).
+      history_paths(root).each_with_index do |path, index|
+        summary, history = scan_dispatch_path(path, normalized_id, root: root, routed_only: index.positive?)
         latest_summary = summary if newer_summary?(summary, latest_summary)
         latest_history = history if newer_history?(history, latest_history)
       end
@@ -49,24 +49,28 @@ module Harnex
     end
 
     def history_paths(repo_root)
-      local_path = DispatchHistory.path_for(repo_root)
-      return [local_path] if File.file?(local_path)
-
-      global_path = DispatchHistory.global_path
-      return [global_path] if File.file?(global_path)
-
-      []
+      [DispatchHistory.path_for(repo_root), DispatchHistory.global_path].uniq.select { |path| File.file?(path) }
     rescue StandardError
       []
     end
 
-    def scan_dispatch_path(path, id)
+    def scan_dispatch_path(path, id, root: nil, routed_only: false)
       summary_record = nil
       history_record = nil
 
       DispatchHistory.each_record(path) do |record|
         next unless record.is_a?(Hash)
         next if DispatchHistory.start_record?(record)
+        meta = record["meta"].is_a?(Hash) ? record["meta"] : {}
+        next unless record["id"].to_s == id || meta["id"].to_s == id
+
+        if record["dispatch_history_path"]
+          recorded = DispatchHistory.expand_portable_path(record["dispatch_history_path"])
+          repo = DispatchHistory.expand_portable_path(meta["repo"].to_s)
+          next unless recorded == path && (!root || Harnex.canonical_repo_root(repo) == Harnex.canonical_repo_root(root))
+        elsif routed_only
+          next
+        end
 
         # Branch on record_type first: a v2 end row carries both the thin
         # envelope and the rich sections, so it resolves as summary and

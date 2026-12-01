@@ -180,11 +180,6 @@ module Harnex
         args = params["arguments"].is_a?(Hash) ? params["arguments"] : {}
         args = name_lanes(name, args)
         argv = argv_for(name, args)
-        # Keep the requested lexical path for lease checks; chdir alone
-        # would leave the CLI with only the resolved cwd.
-        if %w[delegate ask].include?(name) && !args["cwd"].to_s.strip.empty?
-          argv.insert(1, "--cwd", work_dir(args))
-        end
         token = params.dig("_meta", "progressToken")
         text, exit_code = run_cli(id, argv, args["cwd"], token, progress_source(name, args))
         respond(id, "content" => [{ "type" => "text", "text" => text }], "isError" => error_exit?(exit_code))

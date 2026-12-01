@@ -1,15 +1,12 @@
 module Harnex
   module Adapters
     class Opencode < Base
-      VALUE_OPTIONS = %w[-m --model -s --session --agent --prompt --log-level --hostname --port --mdns-domain --cors].freeze
-      SUBCOMMANDS = %w[acp agent attach auth completion db debug export generate github import mcp models plugin
-                       pr run serve session stats uninstall upgrade web].freeze
       SUBMIT_DELAY_MS = 75
       SUBMIT_DELAY_PER_KB_MS = 50
       EXIT_SIGNAL_DELAY_MS = 100
 
-      def initialize(extra_args = [], executable: "opencode")
-        super("opencode", extra_args, executable: executable)
+      def initialize(extra_args = [])
+        super("opencode", extra_args)
         @screen_seen = false
       end
 
@@ -18,51 +15,29 @@ module Harnex
       end
 
       def base_command
-        [@executable]
+        ["opencode"]
       end
 
       def infer_repo_path(argv)
-        project_path(argv) || Dir.pwd
-      end
-
-      def project_argument(argv)
-        project_and_subcommand(argv).first
-      end
-
-      def subcommand_index(argv)
-        project_and_subcommand(argv).last
-      end
-
-      def project_and_subcommand(argv)
-        explicit = positional = subcommand = nil
         index = 0
         while index < argv.length
-          arg = argv[index]
+          arg = argv[index].to_s
           case arg
           when "--dir"
-            index += 1
-            explicit ||= [index, ""] unless argv[index].to_s.strip.empty?
-          when /\A--dir=.+\z/
-            explicit ||= [index, "--dir="]
-          when "--"
-            positional ||= [index + 1, ""] if !subcommand && argv[index + 1]
+            next_value = argv[index + 1]
+            return next_value if next_value && !next_value.to_s.strip.empty?
             break
-          when *VALUE_OPTIONS
-            index += 1
-          else
-            if !positional && !subcommand && !arg.start_with?("-")
-              if SUBCOMMANDS.include?(arg)
-                subcommand = index
-              else
-                positional = [index, ""]
-              end
-            end
+          when /\A--dir=(.+)\z/
+            return Regexp.last_match(1)
           end
           index += 1
         end
-        [explicit || positional, subcommand]
+
+        positional = argv.find { |value| value && !value.start_with?("-") }
+        return positional if positional
+
+        Dir.pwd
       end
-      private :project_and_subcommand
 
       def input_state(screen_text)
         @screen_seen ||= !screen_text.to_s.empty?

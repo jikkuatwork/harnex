@@ -51,14 +51,10 @@ module Harnex
 
     module_function
 
-    def load_repo(start_path)
-      root = DispatchHistory.find_git_root(start_path)
+    def load_repo(start_path, env: nil)
+      root = env ? DispatchHistory.find_git_root(start_path, env: env) : DispatchHistory.find_git_root(start_path)
       return RepoConfig.new(root: nil, path: nil, data: {}) unless root
 
-      load_repo_root(root)
-    end
-
-    def load_repo_root(root)
       path = File.join(root, CONFIG_RELATIVE_PATH)
       parsed = read_document(path)
       validate_document!(parsed, path)
@@ -69,7 +65,13 @@ module Harnex
     # dispatch root. Do not apply unrelated phase/retention policy from it.
     def leases_at(root)
       path = File.join(root, CONFIG_RELATIVE_PATH)
-      document = read_document(path)
+      begin
+        document = read_document(path)
+      rescue ConfigError, SystemCallError
+        # Extra discovery is not legacy repo config loading. Only a found
+        # declaration opts in; normal config consumers still report errors.
+        return []
+      end
       return [] unless document.is_a?(Hash) && document.key?("leases")
 
       leases = document.fetch("leases")

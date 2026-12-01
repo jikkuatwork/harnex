@@ -71,6 +71,82 @@ class LeaseFenceTest < Minitest::Test
     assert_can_run
   end
 
+  # Compatibility group: outputs and destinations below are the 0.30.2
+  # behavior, including explicit Git redirection and adapter argv spelling.
+  def test_no_lease_preserves_worker_argv_env_history_and_explicit_receipt
+    config(lanes: { worktree_path: "../{name}" })
+    side = argument_sibling
+    %w[log run auth login project].each { |token| Dir.mkdir(File.join(side, token)) }
+    env = { "GIT_DIR" => File.join(@repo, ".git"), "GIT_WORK_TREE" => @repo,
+            "GIT_INDEX_FILE" => File.join(@repo, ".git", "index"), "GIT_COMMON_DIR" => File.join(@repo, ".git"),
+            "GIT_CONFIG_COUNT" => "2", "GIT_CONFIG_KEY_0" => "core.worktree", "GIT_CONFIG_VALUE_0" => @repo,
+            "GIT_CONFIG_KEY_1" => "safe.directory", "GIT_CONFIG_VALUE_1" => @repo,
+            "GIT_CONFIG_PARAMETERS" => "'user.name'='legacy author'", "GIT_SSH_COMMAND" => "fake ssh" }
+    exe = File.join(@tmp, "bin", "opencode")
+    File.write(exe, <<~RUBY)
+      #!#{Gem.ruby}
+      require 'json'
+      puts JSON.generate(argv: ARGV, cwd: Dir.pwd, env: ENV.to_h.slice(*#{env.keys.inspect}),
+                         receipt: ENV['HARNEX_ARTIFACT_REPORT_PATH'], claims: ENV['HARNEX_ARTIFACT_CLAIMS_PATH'])
+    RUBY
+    expected_receipt = File.join(side, "reports", "proof.json")
+    File.chmod(0o755, exe)
+    args = %w[log run auth login --cwd=project --dir project --option=project]
+    out, err, status = cli("run", exe, "--id", "legacy-argv", "--cwd", side, "--artifact-report", "reports/proof.json",
+                           "--", *args, env: env)
+    assert status.success?, out + err
+    assert_equal({ "argv" => args, "cwd" => side, "env" => env, "receipt" => expected_receipt,
+                   "claims" => "#{expected_receipt}.claims.json" }, JSON.parse(out.lines.last))
+    assert_path_exists expected_receipt
+    rows = File.readlines(File.join(@repo, ".harnex", "dispatch.jsonl")).map { |line| JSON.parse(line) }
+    assert_equal %w[dispatch_start dispatch_end], rows.map { |row| row.fetch("record_type") }
+    assert_equal expected_receipt, rows.first.fetch("artifact_report_path")
+    refute rows.any? { |row| row.key?("dispatch_history_path") }
+    refute_path_exists File.join(side, ".harnex", "dispatch.jsonl")
+    refute_path_exists File.join(@state, "dispatch.jsonl")
+  end
+
+  def test_no_lease_accepts_non_git_broken_link_separate_git_and_bare_layouts
+    config(leases: [])
+    side = argument_sibling
+    File.write(File.join(side, ".git"), "gitdir: #{@tmp}/missing\n")
+    assert_can_run(cwd: side)
+    assert_can_run(cwd: @tmp)
+    bare = File.join(@tmp, "bare-container", ".bare")
+    FileUtils.mkdir_p(File.dirname(bare))
+    git("clone", "-q", "--bare", @repo, bare)
+    assert_can_run(cwd: File.dirname(bare))
+    assert_can_run(cwd: bare)
+    git("init", "-q", "--separate-git-dir", File.join(@tmp, "metadata"))
+    assert_can_run
+  end
+
+  def test_no_lease_tmux_preserves_alias_tokens_hook_cwd_and_default_receipt
+    config(leases: [])
+    side = argument_sibling
+    link = File.join(@tmp, "work-alias")
+    File.symlink(side, link)
+    %w[run log auth login].each { |token| Dir.mkdir(File.join(side, token)) }
+    simulate_tmux_pane
+    key = "GIT_SSH_COMMAND"
+    probe = "require 'json'; puts JSON.generate([ARGV, Dir.pwd, ENV.fetch(#{key.inspect}), ENV.fetch('HARNEX_ARTIFACT_REPORT_PATH')])"
+    marker = File.join(@tmp, "hook-cwd")
+    cli("run", Gem.ruby, "--tmux", "--cwd", link, "--root", @repo, "--id", "legacy-tmux",
+        "--on-done", "pwd -P > #{Shellwords.escape(marker)}", "--", "-e", probe, "--", "run", "log", "auth", "login",
+        env: { key => "legacy ssh" })
+    record = File.readlines(@tmux_log).find { |line| line.start_with?("[[") }
+    refute_nil record, File.read(@tmux_log)
+    argv, cwd, ssh, receipt = JSON.parse(record)
+    assert_equal [%w[run log auth login], side, "legacy ssh"], [argv, cwd, ssh]
+    assert eventually(3) { File.file?(marker) }
+    assert_equal @repo, File.read(marker).strip
+    row = JSON.parse(File.readlines(File.join(@repo, ".harnex", "dispatch.jsonl")).first)
+    assert_equal "legacy-tmux", row.fetch("id")
+    expected = Harnex::ArtifactReport.default_path(repo_root: @repo, id: "legacy-tmux", session_id: row.fetch("session_id"))
+    assert_equal File.join(@state, "receipts", File.basename(expected)), receipt
+    assert_path_exists receipt
+  end
+
   def test_unreadable_lease_fails_closed_on_main_checkout
     ["{broken json", JSON.generate(checkout: "relative"), :directory].each do |contents|
       contents == :directory ? Dir.mkdir(@lease) : File.write(@lease, contents)
@@ -133,12 +209,46 @@ class LeaseFenceTest < Minitest::Test
     assert_equal %w[--version hook worker], File.readlines(log, chomp: true).sort
   end
 
+  def test_receipt_observes_the_same_git_checkout_and_config_as_the_worker
+    lease(checkout: @repo)
+    side = argument_sibling
+    base = git("rev-parse", "HEAD", dir: side).chomp
+    report = File.join(@tmp, "proof.json")
+    parameters = %q('user.name'='O'\''Brien' 'core.worktree'='/bad path' 'credential.helper'='cache' 'core.quotePath'='false')
+    env = { "GIT_DIR" => File.join(@repo, ".git"), "GIT_WORK_TREE" => @repo, "GIT_COMMON_DIR" => File.join(@repo, ".git"),
+            "GIT_INDEX_FILE" => File.join(@repo, ".git", "index"), "GIT_CONFIG_PARAMETERS" => parameters,
+            "GIT_CONFIG_COUNT" => "3", "GIT_CONFIG_KEY_0" => "safe.directory", "GIT_CONFIG_VALUE_0" => side,
+            "GIT_CONFIG_KEY_1" => "core.worktree", "GIT_CONFIG_VALUE_1" => @repo,
+            "GIT_CONFIG_KEY_2" => "user.email", "GIT_CONFIG_VALUE_2" => "test@example.test",
+            "GIT_SSH_COMMAND" => "test ssh", "GIT_AUTHOR_NAME" => "External Author" }
+    probe = <<~'RUBY'
+      require 'json'
+      config = %w[user.name user.email safe.directory credential.helper core.quotePath core.worktree].to_h do |key|
+        [key, IO.popen(["git", "config", "--get", key], &:read).strip]
+      end
+      File.write('observed.txt', 'worker change')
+      abort unless system('git', 'add', 'observed.txt') && system('git', 'commit', '-qm', 'observe worker')
+      puts JSON.generate(config.merge('ssh' => ENV['GIT_SSH_COMMAND'], 'author' => ENV['GIT_AUTHOR_NAME']))
+    RUBY
+    out, err, status = cli("run", Gem.ruby, "--cwd", side, "--root", @repo, "--artifact-report", report,
+                           "--", "-e", probe, env: env)
+    assert status.success?, out + err
+    assert_equal({ "user.name" => "O'Brien", "user.email" => "test@example.test", "safe.directory" => side,
+                   "credential.helper" => "cache", "core.quotePath" => "false", "core.worktree" => "",
+                   "ssh" => "test ssh", "author" => "External Author" }, JSON.parse(out.lines.last))
+    head = git("rev-parse", "HEAD", dir: side).chomp
+    refute_equal base, head
+    assert_equal base, git("rev-parse", "HEAD").chomp
+    git_observation = JSON.parse(File.read(report)).dig("observed", "git")
+    assert_equal [base, head, 1], git_observation.values_at("start_sha", "end_sha", "commits")
+  end
+
   def test_git_discovery_failure_refuses_a_checkout_with_declared_leases
     FileUtils.rm_rf(File.join(@repo, ".git"))
     out, err, status = cli("delegate", "--cwd", @repo, "Task")
     refute status.success?
     assert_empty out
-    assert_match(/\Aharnex: refused: .*lease files cannot be located.*\n\z/, err)
+    assert_match(/\Aharnex: refused: .*cannot verify Git layout for lease runner\.lease.*\n\z/, err)
     assert_no_launch
   end
 
@@ -150,46 +260,37 @@ class LeaseFenceTest < Minitest::Test
     out, err, status = cli("run", "pi", "--cwd", nested)
     refute status.success?
     assert_empty out
-    assert_match(/\Aharnex: refused: .*lease files cannot be located.*\n\z/, err)
+    assert_match(/\Aharnex: refused: .*cannot verify Git layout for lease nested\.lease.*\n\z/, err)
     assert_no_launch
   end
 
-  def test_broken_linked_git_marker_without_a_local_config_fails_closed
-    side = argument_sibling
-    refute_path_exists File.join(side, ".harnex", "config.json")
-    File.write(File.join(side, ".git"), "gitdir: #{@tmp}/missing\n")
-    out, err, status = cli("run", "pi", "--cwd", side)
-    refute status.success?
-    assert_empty out
-    assert_includes err, "cannot establish owning Git repository"
-    assert_no_launch
-  end
-
-  def test_separate_git_directory_finds_the_primary_checkout_from_a_linked_tree
+  def test_separate_git_directory_with_declared_lease_fails_closed_and_names_holder
     metadata = File.join(@tmp, "metadata")
     git("init", "-q", "--separate-git-dir", metadata)
     side = argument_sibling
     @lease = File.join(metadata, File.basename(@lease))
-    refute_path_exists File.join(side, ".harnex", "config.json")
     git("config", "core.worktree", @repo)
-    assert_equal @repo, Harnex::Lanes.main_root(side)
-    lease(checkout: side)
-    assert_refused cli("run", "pi", "--cwd", side), checkout: side
-    lease(checkout: @repo)
-    assert_can_run(cwd: side)
+    lease(checkout: @repo, pid: Process.pid)
+    [@repo, side].each do |cwd|
+      out, err, status = cli("run", "pi", "--cwd", cwd)
+      assert_empty out
+      refute status.success?
+      assert_includes err, "cannot verify Git layout for lease runner.lease; holder PID #{Process.pid}"
+    end
+    assert_no_launch
   end
 
   def test_adapter_project_dir_is_a_target_even_with_explicit_cwd_and_root
     lease(checkout: @repo)
     caller = File.join(@tmp, "caller")
     Dir.mkdir(caller)
-    [["--dir", @repo], ["--model", "test/model", "repo"]].each do |agent_args|
+    [["--dir", @repo], ["--model", "test/model", "--dir=repo"]].each do |agent_args|
       assert_refused cli("run", "opencode", "--cwd", @tmp, "--root", @tmp, "--", *agent_args, cwd: caller), argument: agent_args.last
     end
     sibling = File.join(@tmp, "sibling")
     git("worktree", "add", "-qb", "sibling", sibling)
     executable = File.join(@tmp, "bin", "opencode")
-    assert_refused cli("run", executable, "--tmux", "--cwd", sibling, "--", @repo, cwd: sibling), argument: @repo
+    assert_refused cli("run", executable, "--tmux", "--cwd", sibling, "--", "--dir", @repo, cwd: sibling), argument: @repo
     assert_no_launch
   end
 
@@ -214,8 +315,7 @@ class LeaseFenceTest < Minitest::Test
     File.symlink(nested, link)
     File.symlink(sibling, File.join(@repo, "inside-alias"))
     [
-      ["--cd", @repo], ["-C", "../repo"], ["-C#{@repo}"], ["--cd=#{@repo}"], [@repo],
-      ["-d=#{nested}"], ["~/repo/nested"], ["outside-alias"], [File.join(@repo, "inside-alias")]
+      ["--cwd", @repo], ["-C", "../repo"], ["--cwd=#{@repo}"], ["--cwd", "outside-alias"]
     ].each do |args|
       assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", *args, env: { "HOME" => @tmp }),
                      argument: args.last
@@ -236,14 +336,21 @@ class LeaseFenceTest < Minitest::Test
     refute_path_exists @tmux_log
   end
 
-  def test_context_is_checked_if_it_forms_an_actual_directory_argument
+  def test_git_c_chain_with_relative_redirect_is_refused_only_under_lease
+    side = argument_sibling
+    args = ["run", "git", "--cwd", @tmp, "--", "-c", "core.quotePath=false", "-C", side,
+            "--work-tree=.", "rev-parse", "--show-toplevel"]
     lease(checkout: @repo)
-    sibling = argument_sibling
-    header = "[harnex session id=context-dir] "
-    Dir.mkdir(File.join(sibling, header))
-    assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--id", "context-dir", "--context", "/../../repo"),
-                   argument: "#{header}/../../repo"
-    assert_no_launch
+    out, err, status = cli(*args)
+    refute status.success?
+    assert_empty out
+    assert_includes err, "cannot admit Git -C with relative --git-dir or --work-tree"
+    refute_path_exists @state
+
+    config(leases: [])
+    out, err, status = cli(*args)
+    assert status.success?, out + err
+    assert_includes out, side
   end
 
   def test_generic_argv_can_pass_files_prose_and_sibling_directories
@@ -265,10 +372,11 @@ class LeaseFenceTest < Minitest::Test
     sibling = argument_sibling
     File.open(lock, "w") do |holder|
       assert holder.flock(File::LOCK_EX | File::LOCK_NB)
-      out, err, status = cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", "--cd=#{@repo}")
+      out, err, status = cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", "--cwd=#{@repo}")
       refute status.success?
       assert_empty out
-      assert_equal "harnex: refused: #{@repo} is leased (lock #{File.basename(lock)} held); holder unknown; argument \"--cd=#{@repo}\" targets this checkout\n", err
+      assert_includes err, "#{@repo} is leased (lock #{File.basename(lock)} held); holder unknown"
+      assert_includes err, "argument \"--cwd=#{@repo}\" targets this checkout; lease runner.lease"
     end
     assert_no_launch
   end
@@ -342,12 +450,25 @@ class LeaseFenceTest < Minitest::Test
   def test_sibling_worker_routes_both_dispatch_rows_out_of_its_leased_attribution_root
     side = argument_sibling
     lease(checkout: @repo)
-    assert_can_run(cwd: side, root: @repo, probe: "abort unless ENV['HARNEX_SESSION_REPO_ROOT'] == #{@repo.inspect}")
-    refute_path_exists File.join(@repo, ".harnex", "dispatch.jsonl")
-    rows = File.readlines(File.join(@state, "dispatch.jsonl")).map { |line| JSON.parse(line) }
+    id = "sibling-history"
+    local = File.join(@repo, ".harnex", "dispatch.jsonl")
+    File.write(local, "") # The canonical unfenced stream already exists.
+    out, err, status = cli("run", Gem.ruby, "--cwd", side, "--root", @repo, "--id", id,
+                           "--", "-e", "abort unless ENV['HARNEX_SESSION_REPO_ROOT'] == #{@repo.inspect}")
+    assert status.success?, out + err
+    assert_empty File.read(local)
+    global = File.join(@state, "dispatch.jsonl")
+    rows = File.readlines(global).map { |line| JSON.parse(line) }
     assert_equal %w[dispatch_start dispatch_end], rows.map { |row| row.fetch("record_type") }
+    assert_equal [global, global], rows.map { |row| row.fetch("dispatch_history_path") }
     assert_equal @repo, rows.first.fetch("repo_root")
     assert_equal rows.first.fetch("session_id"), rows.last.fetch("session_id")
+    File.unlink(@lease)
+    config(leases: []) # Resolution must not depend on the lease still being declared.
+    out, err, status = Open3.capture3(@env, Gem.ruby, "-I", File.expand_path("../../lib", __dir__), "-rharnex", "-e",
+                                     'puts JSON.generate(Harnex::TerminalStatus.resolve(id: ARGV[0], repo_root: ARGV[1]))', id, @repo)
+    assert status.success?, err
+    assert_equal id, JSON.parse(out).fetch("id")
   end
 
   def test_run_admits_receipt_and_claims_before_creating_either
@@ -407,19 +528,18 @@ class LeaseFenceTest < Minitest::Test
     assert_equal safe, File.read(marker)
   end
 
-  def test_foreground_argv_uses_the_admitted_physical_directories
+  def test_foreground_binds_only_explicit_directory_options_under_a_lease
     lease(checkout: @repo)
     side = argument_sibling
     link = File.join(@tmp, "argument-link")
     File.symlink(side, link)
-    marker = File.join(@tmp, "argv.json")
-    probe = "require 'json'; File.write(#{marker.inspect}, JSON.generate(ARGV))"
-    args = [link, "--cd=#{link}", "-C#{link}", "--cwd", link]
-    runner = Harnex::Runner.new([Gem.ruby, "--cwd", @tmp, "--", "-e", probe, "--", *args])
-    runner.stub(:validate_repo_phase_policy!, ->(_) { File.unlink(link); File.symlink(@repo, link) }) do
-      capture_io { assert_equal 0, runner.run }
-    end
-    assert_equal [side, "--cd=#{side}", "-C#{side}", "--cwd", side], JSON.parse(File.read(marker))
+    executable = File.join(@tmp, "bin", "argv-probe")
+    File.write(executable, "#!#{Gem.ruby}\nrequire 'json'; puts JSON.generate(ARGV)\n")
+    File.chmod(0o755, executable)
+    args = [link, "--cd=#{link}", "--cwd=#{link}", "--cwd", link, "--", "--cwd=#{link}"]
+    out, err, status = cli("run", executable, "--cwd", @tmp, "--", *args)
+    assert status.success?, out + err
+    assert_equal [link, "--cd=#{link}", "--cwd=#{side}", "--cwd", side, "--", "--cwd=#{link}"], JSON.parse(out.lines.last)
   end
 
   def test_worktree_creation_uses_the_admitted_physical_destination
@@ -449,8 +569,39 @@ class LeaseFenceTest < Minitest::Test
     Harnex::Lanes.forget(lane) if lane
   end
 
+  def test_delegate_rollback_readmits_and_keeps_newly_leased_worktree
+    config(leases: [{ file: "runner.lease" }], lanes: { worktree_path: "../{name}" })
+    worktree = File.join(@tmp, "rollback")
+    probe = File.join(@tmp, "failure.rb")
+    File.write(probe, <<~RUBY)
+      require 'json'
+      File.write(#{@lease.inspect}, JSON.generate(checkout: #{worktree.inspect}, pid: #{Process.pid}))
+      abort 'simulated launch failure'
+    RUBY
+    err = StringIO.new
+    delegate = Harnex::Delegate.new(%W[--cwd #{@repo} --no-wait --worktree rollback Task],
+                                   out: StringIO.new, err: err, harnex_command: [Gem.ruby, probe])
+    assert_equal 1, delegate.run, err.string
+    assert_path_exists File.join(worktree, ".git")
+    assert_includes err.string, "holder PID #{Process.pid}"
+    assert_includes err.string, "kept worktree for recovery at #{worktree}"
+  end
+
+  def test_no_lease_delegate_rollback_still_removes_worktree_and_branch
+    config(lanes: { worktree_path: "../{name}" })
+    probe = File.join(@tmp, "failure.rb")
+    File.write(probe, "abort 'simulated launch failure'\n")
+    err = StringIO.new
+    delegate = Harnex::Delegate.new(%W[--cwd #{@repo} --no-wait --worktree rollback Task],
+                                   out: StringIO.new, err: err, harnex_command: [Gem.ruby, probe])
+    assert_equal 1, delegate.run, err.string
+    refute_path_exists File.join(@tmp, "rollback")
+    assert_equal "main\n", git("branch", "--format=%(refname:short)")
+    assert_nil Harnex::Lanes.load(@repo, "rollback")
+  end
+
   def test_bare_layout_uses_the_common_directory_and_fails_closed_on_main
-    common = File.join(@tmp, "shared.git")
+    common = File.join(@tmp, ".bare")
     main = File.join(@tmp, "main-checkout")
     side = File.join(@tmp, "side-checkout")
     git("clone", "-q", "--bare", @repo, common)
@@ -486,8 +637,9 @@ class LeaseFenceTest < Minitest::Test
     lease(checkout: @repo)
     task_root = File.join(@tmp, "task-root")
     assert_refused cli("preflight", "pi", "--cwd", @repo, "--task-root", task_root)
-    assert_refused cli("preflight", Gem.ruby, "--cwd", @tmp, "--task-root", task_root, "--", "--cd=#{@repo}"),
-                   argument: "--cd=#{@repo}"
+    assert_refused cli("preflight", Gem.ruby, "--cwd", @tmp, "--task-root", task_root, "--", "--cwd=#{@repo}"),
+                   argument: "--cwd=#{@repo}"
+    assert_refused cli("preflight", Gem.ruby, "--cwd", @tmp, "--task-root", File.join(@repo, "output"))
     refute_path_exists task_root
     assert_no_launch
   end
@@ -501,17 +653,6 @@ class LeaseFenceTest < Minitest::Test
       assert_refused cli("reply", "finished", "--no-wait", "Follow up", cwd: @repo, env: { EXEMPT_ENV => @repo })
       assert_equal lane, JSON.parse(File.read(record))
     end
-    refute_path_exists @tmux_log
-  end
-
-  def test_reply_checks_a_directory_argument_before_mutating_lane_state
-    lease(checkout: @repo)
-    sibling = argument_sibling
-    lane = { "name" => "finished", "kind" => "delegate", "state" => "done", "repo_root" => @repo,
-             "run_root" => @repo, "cwd" => sibling, "agent_session_id" => @repo, "turns" => 1 }
-    record = record_lane(lane)
-    assert_refused cli("reply", "finished", "--no-wait", "Follow up", cwd: sibling), argument: @repo
-    assert_equal lane, JSON.parse(File.read(record))
     refute_path_exists @tmux_log
   end
 
@@ -805,21 +946,31 @@ class LeaseFenceTest < Minitest::Test
       assert_equal true, result["isError"]
       assert_equal refusal, result.dig("content", 0, "text")
     end
-    assert_no_launch
+    refute_path_exists @tmux_log
+    refute_path_exists File.join(@state, "lanes")
   end
 
-  def test_mcp_keeps_the_lexical_cwd_when_a_symlink_points_out_of_the_lease
+  def test_mcp_checks_physical_cwd_and_refuses_reply_and_land
     lease(checkout: @repo)
-    lexical = File.join(@repo, "out")
-    File.symlink(@tmp, lexical)
-    request = JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/call",
-                            params: { name: "ask", arguments: { "question" => "Question", "cwd" => lexical } })
-    out, err, status = cli("mcp", stdin_data: request + "\n")
+    side, = prepare_land(@repo)
+    record_lane("name" => "finished", "kind" => "delegate", "state" => "done", "repo_root" => @repo,
+                "run_root" => @repo, "cwd" => @repo, "turns" => 1)
+    alias_path = File.join(@tmp, "into-checkout")
+    File.symlink(@repo, alias_path)
+    requests = [["ask", { "question" => "Question", "cwd" => alias_path }],
+                ["reply", { "name" => "finished", "message" => "Follow up", "cwd" => @repo }],
+                ["land", { "name" => "landing", "cwd" => side }]].each_with_index.map do |(name, args), id|
+      JSON.generate(jsonrpc: "2.0", id: id, method: "tools/call", params: { name: name, arguments: args })
+    end
+    out, err, status = cli("mcp", stdin_data: requests.join("\n") + "\n")
     assert status.success?, err
-    result = JSON.parse(out).fetch("result")
-    assert_equal true, result["isError"]
-    assert_equal refusal, result.dig("content", 0, "text")
-    assert_no_launch
+    assert_equal 3, out.lines.size
+    out.lines.each do |line|
+      result = JSON.parse(line).fetch("result")
+      assert_equal true, result["isError"]
+      assert_equal refusal, result.dig("content", 0, "text")
+    end
+    refute_path_exists @tmux_log
   end
 
   private

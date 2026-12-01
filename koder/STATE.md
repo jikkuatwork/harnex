@@ -1,6 +1,6 @@
 # Harnex State
 
-Updated: 2026-12-01 | 01:54 PM | +0800
+Updated: 2026-12-01 | 02:14 PM | +0800
 
 Thin session handoff. History: `CHANGELOG.md`; release evidence:
 `koder/releases/`; implementation detail: linked issues/plans.
@@ -29,9 +29,11 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 
 - **Local = public = 0.30.2** (RubyGems, tag `v0.30.2`, https://harnex.zyt.app), installed
   on Holm's VM and M4 host.
-- **Checkout lease fence (#103):** all 12 release-gate findings fixed on `lease-fence-r2`,
-  with `origin/main` merged. Linux suite: 918 runs, 5,426 assertions, no failures or errors;
-  opt-in Pi integration skipped. Not released. See [issue #103](issues/103_lease_fence.md).
+- **Checkout lease fence (#103):** `lease-fence-r3` descopes the fence after two
+  failed reviews. No-declaration regressions match 0.30.2; the minimal fence
+  covers normal `.git` and `.bare` sibling-worktree layouts. Linux suite: 920
+  runs, 5,456 assertions, no failures/errors, 1 opt-in Pi skip. Local only;
+  see [issue #103](issues/103_lease_fence.md) for known limits.
 - **Site CLI docs leak the builder's paths:** `site/build.rb` renders `harnex mcp` help
   (expanded `~/.pi/agent/mcp.json`) and `harnex preflight --task-root` (`Dir.tmpdir`, from
   `lib/harnex/commands/preflight.rb:57`) with machine paths — this VM's now, a Mac's
@@ -68,7 +70,7 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 
 ## Future (suggested order)
 
-1. Re-review `lease-fence-r2` for 0.31.0.
+1. Re-review the minimal `lease-fence-r3` contract before considering release.
 2. **#101** (`lanes` lists every past ask, 54 KB per look) and **#102** (a follow-up to a
    read-only lane fails once `land` removed its worktree) — fresh friction from Holm.
 3. **#100:** make the suite green on macOS.

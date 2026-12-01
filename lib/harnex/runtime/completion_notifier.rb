@@ -14,7 +14,7 @@ module Harnex
 
     def initialize(repo_root:, id:, session_id:, receipt_path:, hook_command: nil, owner_id: nil,
                    started_at: Time.now, clock: nil, event_sink: nil, spawn: nil,
-                   detach: nil, atomic_write: nil, remove: nil, stderr: $stderr, hook_cwd: nil, hook_env: {})
+                   detach: nil, atomic_write: nil, remove: nil, stderr: $stderr, hook_cwd: nil, hook_env: nil)
       @repo_root = Harnex.canonical_repo_root(repo_root)
       @id = Harnex.normalize_id(id)
       @session_id = session_id.to_s
@@ -188,8 +188,8 @@ module Harnex
         "HARNEX_ELAPSED_S" => payload.fetch(:elapsed_s).to_s
       }
       pid = Leases.with_admission(@hook_cwd, repo: @repo_root) do |admission|
-        stripped = admission.exempt_names.to_h { |name| [name, nil] }
-        @spawn.call(env.merge(@hook_env).merge(stripped).merge(Harnex.checkout_git_env), @hook_command, {
+        modifiers = @hook_env || admission.env || {}
+        @spawn.call(env.merge(modifiers), @hook_command, {
           chdir: admission.physical(@hook_cwd), in: File::NULL, out: @stderr, err: @stderr
         })
       end

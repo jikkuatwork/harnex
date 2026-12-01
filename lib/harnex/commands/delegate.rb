@@ -89,21 +89,22 @@ module Harnex
       workdir = File.expand_path(@options[:cwd] || Dir.pwd)
       raise OptionParser::InvalidArgument, "--cwd #{workdir} is not a directory" unless File.directory?(workdir)
 
+      # Resolve both the launch repository and the eventual destination. The
+      # first lookup opts Git into a clean environment only under a lease.
       root = Lanes.main_root(workdir)
-      if @options[:worktree] && root.nil?
-        Leases.with_admission(workdir) do
-          raise OptionParser::InvalidArgument, "--worktree needs a git repository (#{workdir} is not in one)"
-        end
-      end
+      context = [workdir, root]
+      env = Leases.admit!(repo: context).env
+      root = Lanes.main_root(workdir, env: env) if env
+      raise OptionParser::InvalidArgument, "--worktree needs a git repository (#{workdir} is not in one)" if @options[:worktree] && root.nil?
 
       if @options[:worktree]
+        refuse_nested_worktree!(root, workdir, env: env)
         name = Lanes.validate_name!(@options[:worktree])
-        layout = Lanes.worktree_layout(root, name)
+        layout = Lanes.worktree_layout(root, name, env: env)
       end
-      @admission = Leases.admit!(layout ? layout.first : workdir, repo: [root, workdir])
+      @admission = Leases.admit!(layout ? layout.first : workdir, repo: context + [root])
       workdir = @admission.physical(workdir)
       root = @admission.physical(root) if root
-      refuse_nested_worktree!(root, workdir) if layout
       Lanes.sweep_merged(root)
       root ||= workdir
       name ||= Lanes.validate_name!(@options[:name] || Lanes.generate_name(root, task, cwd: workdir))
@@ -114,12 +115,12 @@ module Harnex
         "phase" => @options[:phase], "created_at" => Lanes.now, "turns" => 0
       }
       if @options[:worktree]
-        warn_uncommitted(root)
+        warn_uncommitted(root, env: @admission.env)
         lane["worktree"], lane["branch"], lane["base_sha"] = Lanes.create_worktree(root, name, layout: layout, admission: @admission)
         lane["cwd"] = lane["worktree"]
       else
-        Harnex.ensure_git_excluded(root) if Lanes.main_root(workdir)
-        lane["base_sha"] = Lanes.head_sha(workdir)
+        Harnex.ensure_git_excluded(root, env: @admission.env) if Lanes.main_root(workdir, env: @admission.env)
+        lane["base_sha"] = Lanes.head_sha(workdir, env: @admission.env)
       end
       lane
     end
@@ -128,8 +129,14 @@ module Harnex
     def discard_unstarted
       return unless @lane && @lane["turns"].to_i.zero?
 
-      Lanes.remove_worktree(@lane, force: true) if @lane["worktree"]
+      if (worktree = @lane["worktree"])
+        Leases.with_admission(worktree, repo: @lane["repo_root"]) do |admission|
+          Lanes.remove_worktree(@lane.merge("worktree" => admission.physical(worktree)), force: true, env: admission.env)
+        end
+      end
       Lanes.forget(@lane)
+    rescue Leases::Refused, Config::ConfigError => e
+      @err.puts("harnex delegate: #{e.message}; kept worktree for recovery at #{worktree}")
     end
 
     def ensure_free!(root, name)
@@ -155,8 +162,8 @@ module Harnex
 
     # #89: --cwd in a sibling worktree plus --worktree would branch a new
     # worktree from the main checkout, not from --cwd; say so instead.
-    def refuse_nested_worktree!(root, workdir)
-      top = Lanes.toplevel(workdir)
+    def refuse_nested_worktree!(root, workdir, env: nil)
+      top = Lanes.toplevel(workdir, env: env)
       return if top.nil? || root.nil? || Lanes.same_dir?(top, root)
 
       raise OptionParser::InvalidArgument,
@@ -164,8 +171,8 @@ module Harnex
             "or drop --cwd to start a new worktree from the main checkout"
     end
 
-    def warn_uncommitted(root)
-      dirty = Lanes.dirty_paths(root)
+    def warn_uncommitted(root, env: nil)
+      dirty = Lanes.dirty_paths(root, env: env)
       return if dirty.empty?
 
       @err.puts("harnex delegate: the main checkout has #{dirty.length} uncommitted change(s); " \

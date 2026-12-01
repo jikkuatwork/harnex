@@ -123,6 +123,7 @@ module Harnex
       started = monotonic
       cwd = File.expand_path(@options[:cwd] || Dir.pwd)
       raise OptionParser::InvalidArgument, "--cwd #{cwd} is not a directory" unless File.directory?(cwd)
+
       task_root = File.expand_path(@options[:task_root] || Dir.tmpdir)
       id = Harnex.normalize_id(@options[:id] || "pf-#{adapter.gsub(/[^a-z0-9]+/i, '-')}-#{SecureRandom.hex(3)}")
       probe = run_probe(adapter, child_args, id: id, cwd: cwd, task_root: task_root, commit: false)
@@ -157,20 +158,20 @@ module Harnex
     end
 
     def commit_check(adapter, child_args, id:, task_root:)
-      scratch = File.join(Dir.tmpdir, "harnex-preflight-commit-#{SecureRandom.hex(8)}")
-      scratch_created = false
-      base = nil
-      probe = run_probe(adapter, child_args, id: id, cwd: scratch, task_root: task_root, commit: true) do |physical_cwd|
-        scratch = physical_cwd
-        Dir.mkdir(scratch, 0o700)
-        scratch_created = true
-        git(scratch, "init", "-q")
-        git(scratch, "-c", "user.name=harnex", "-c", "user.email=harnex@localhost",
-            "commit", "-q", "--allow-empty", "-m", "harnex preflight base")
-        base = git(scratch, "rev-parse", "HEAD")
+      scratch = Leases.with_admission(Dir.tmpdir) do |admission|
+        admission.active? ? Dir.mktmpdir("harnex-preflight-commit", admission.physical(Dir.tmpdir)) : Dir.mktmpdir("harnex-preflight-commit")
       end
-      head = git(scratch, "rev-parse", "HEAD")
-      committed = git(scratch, "show", "#{head}:preflight.txt").strip if head != base
+      env = base = nil
+      probe = run_probe(adapter, child_args, id: id, cwd: scratch, task_root: task_root, commit: true) do |admission|
+        scratch = admission.physical(scratch)
+        env = admission.env
+        git(scratch, "init", "-q", env: env)
+        git(scratch, "-c", "user.name=harnex", "-c", "user.email=harnex@localhost",
+            "commit", "-q", "--allow-empty", "-m", "harnex preflight base", env: env)
+        base = git(scratch, "rev-parse", "HEAD", env: env)
+      end
+      head = git(scratch, "rev-parse", "HEAD", env: env)
+      committed = git(scratch, "show", "#{head}:preflight.txt", env: env).strip if head != base
       if head == base
         failed = probe[:checks].find { |item| item["status"] == "fail" }
         check("commit", "fail", "no commit in scratch repo#{failed ? " (#{failed['name']}: #{failed['detail']})" : ''}")
@@ -184,17 +185,19 @@ module Harnex
     rescue StandardError => e
       check("commit", "fail", "commit probe error: #{e.class}: #{e.message}")
     ensure
-      FileUtils.rm_rf(scratch) if scratch_created
+      FileUtils.rm_rf(scratch) if scratch
     end
 
     def run_probe(adapter, child_args, id:, cwd:, task_root:, commit:)
-      launcher = Harnex.build_adapter(adapter, child_args)
-      admission = Leases.admit!(cwd, task_root, argv: child_args, argv_cwd: cwd,
-                                project_arg: launcher.project_argument(child_args), subcommand: launcher.subcommand_index(child_args))
+      directories, ambiguous = Leases.directory_arguments(adapter, child_args, cwd)
+      admission = Leases.admit!(cwd, task_root, directories: directories.values)
+      if admission.active? && ambiguous
+        raise Leases::Refused, "refused: checkout lease cannot admit Git -C with relative --git-dir or --work-tree"
+      end
+
       cwd = admission.physical(cwd)
       task_root = admission.physical(task_root)
-      child_args = admission.argv
-      yield cwd if block_given?
+      yield admission if block_given?
       token = "harnex-preflight-token-#{SecureRandom.hex(6)}"
       gate = "echo harnex-preflight-#{SecureRandom.hex(4)}"
       task_path = File.join(task_root, "harnex-preflight-#{id}.md")
@@ -220,7 +223,7 @@ module Harnex
       admission&.close
       # Interrupts and errors must not orphan the worker; normal paths have
       # already torn it down, so this is a no-op then.
-      stop_session(id, cwd) if task_path && Harnex.read_registry(cwd, id)
+      stop_session(id, cwd) if admission && id && cwd && Harnex.read_registry(cwd, id)
       FileUtils.rm_f(task_path) if task_path
       unless commit || out_path.nil?
         FileUtils.rm_f(out_path)
@@ -528,11 +531,11 @@ module Harnex
       { "name" => name, "status" => status, "detail" => detail.to_s }
     end
 
-    def git(dir, *args)
-      stdout, stderr, ok = Lanes.git(dir, *args)
-      raise "git #{args.first} failed: #{stderr}" unless ok
+    def git(dir, *args, env: nil)
+      stdout, stderr, status = Open3.capture3(*(env ? [env] : []), "git", "-C", dir, *args)
+      raise "git #{args.first} failed: #{stderr.strip}" unless status.success?
 
-      stdout
+      stdout.strip
     end
 
     def parse(argv)

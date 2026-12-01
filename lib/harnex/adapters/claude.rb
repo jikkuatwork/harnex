@@ -4,8 +4,8 @@ module Harnex
       SUBMIT_DELAY_MS = 75
       SUBMIT_DELAY_PER_KB_MS = 50
 
-      def initialize(extra_args = [], executable: "claude")
-        super("claude", extra_args, executable: executable)
+      def initialize(extra_args = [])
+        super("claude", extra_args)
       end
 
       def provider
@@ -14,7 +14,7 @@ module Harnex
 
       def base_command
         [
-          @executable,
+          "claude",
           "--dangerously-skip-permissions"
         ]
       end

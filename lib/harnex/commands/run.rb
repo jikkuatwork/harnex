@@ -247,17 +247,17 @@ module Harnex
       validate_required_attribution!
 
       repo_root = resolve_run_root(cli_name, child_args)
-      @options[:id] ||= Harnex.generate_id(repo_root)
-      effective_child_args = check_checkout_lease!(cli_name, child_args, repo_root)
-      child_args = effective_child_args.take(child_args.length)
+      child_args = check_checkout_lease!(cli_name, child_args, repo_root)
       repo_root = @lease_admission.physical(repo_root)
       launch_ack&.close
       acknowledge_tmux_admission(tmux_token) if tmux_token
       validate_repo_phase_policy!(repo_root)
+      @options[:artifact_report] = resolve_artifact_report(repo_root)
+      @options[:id] ||= Harnex.generate_id(repo_root)
       validate_unique_id!(repo_root)
       validate_live_parent_guard!(repo_root)
-      adapter = Harnex.build_adapter(cli_name, effective_child_args)
-      adapter.configure_version_probe(cwd: @worker_cwd, env: stripped_lease_env)
+      adapter = Harnex.build_adapter(cli_name, apply_context(child_args))
+      adapter.configure_version_probe(cwd: @worker_cwd, env: @lease_admission.env) if @lease_admission.active?
       @options[:detach] = true if @options[:tmux]
       validate_watch_mode!
       resolve_watch_preset!
@@ -502,15 +502,16 @@ module Harnex
     end
 
     def check_checkout_lease!(cli_name, child_args, repo_root)
-      adapter = Harnex.build_adapter(cli_name, child_args)
       pane_cwd = @options[:cwd] || @launch_cwd
-      worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
-      argv = apply_context(child_args)
-      report = resolve_artifact_report(repo_root)
+      worker_cwd = session_child_cwd || (cli_name == "pi" ? repo_root : pane_cwd)
+      directories, ambiguous = Leases.directory_arguments(cli_name, child_args, worker_cwd)
+      report = File.expand_path(@options[:artifact_report], repo_root) if @options[:artifact_report]
       claims = ArtifactReport.claims_path(report) if report
-      @lease_admission = Leases.admit!(*[pane_cwd, worker_cwd, report, claims].compact, repo: repo_root,
-                                      argv: argv, argv_cwd: worker_cwd, project_arg: adapter.project_argument(child_args),
-                                      subcommand: adapter.subcommand_index(child_args))
+      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, report, claims, repo: repo_root, directories: directories.values)
+      return child_args unless @lease_admission.active?
+
+      raise Leases::Refused, "refused: checkout lease cannot admit Git -C with relative --git-dir or --work-tree" if ambiguous
+
       if report
         @options[:artifact_report] = @lease_admission.physical(report)
         unless @lease_admission.physical(claims) == ArtifactReport.claims_path(@options[:artifact_report])
@@ -519,23 +520,15 @@ module Harnex
       end
       @pane_cwd = @lease_admission.physical(pane_cwd)
       @worker_cwd = @lease_admission.physical(worker_cwd)
-      @hook_cwd = @lease_admission.project_cwd || @worker_cwd
-      @history_cwd = @options[:root] ? @lease_admission.physical(repo_root) : @pane_cwd
-      bound = @lease_admission.argv
-      if @options[:context] && bound.last != argv.last
-        raise Leases::Refused, "refused: cannot bind a directory-valued context argument"
+      child_args.dup.tap do |bound|
+        directories.each { |index, (prefix, path, _)| bound[index] = prefix + @lease_admission.physical(path) }
       end
-      bound
     rescue Config::ConfigError => e
       raise OptionParser::InvalidOption, "harnex run: invalid config #{e.message}"
     end
 
-    def stripped_lease_env
-      (@lease_admission&.exempt_names || []).to_h { |name| [name, nil] }
-    end
-
     def validate_repo_phase_policy!(repo_root)
-      config = Harnex::Config.load_repo(repo_root)
+      config = Harnex::Config.load_repo(repo_root, env: @lease_admission&.env)
       Harnex::Config.retention_limits(config: config)
       phase_config = config.phase
       return unless phase_config
@@ -594,9 +587,8 @@ module Harnex
         max_runtime_s: @options[:max_runtime_s],
         launch_cwd: history_cwd,
         child_cwd: @worker_cwd || session_child_cwd,
-        hook_cwd: @hook_cwd,
-        unset_env: @lease_admission&.exempt_names || [],
-        on_worker_spawn: @lease_admission && -> { @lease_admission.close }
+        lease_env: @lease_admission&.env,
+        on_worker_spawn: @lease_admission&.locked? ? -> { @lease_admission.close } : nil
       )
     end
 
@@ -612,7 +604,7 @@ module Harnex
     end
 
     def history_cwd
-      @history_cwd || @options[:root] || @options[:cwd] || @launch_cwd
+      @options[:root] || @pane_cwd || @options[:cwd] || @launch_cwd
     end
 
     def session_child_cwd
@@ -1180,7 +1172,9 @@ module Harnex
       configured = @options[:artifact_report]
       return nil if configured.nil?
 
-      File.expand_path(configured, repo_root)
+      path = File.expand_path(configured, repo_root)
+      FileUtils.mkdir_p(File.dirname(path))
+      path
     end
 
     def default_inbox_ttl

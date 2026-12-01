@@ -114,7 +114,7 @@ module Harnex
                 :output_log_path, :events_log_path, :started_at, :ended_at, :exit_code, :term_signal,
                 :require_artifact_report
 
-    def initialize(adapter:, command:, repo_root:, host:, port: nil, id: DEFAULT_ID, watch: nil, description: nil, meta: nil, artifact_report_path: nil, require_artifact_report: false, inbox_ttl: Inbox::DEFAULT_TTL, auto_stop: false, on_done: nil, launch_cwd: nil, child_cwd: nil, completion_notifier: nil, max_runtime_s: nil, hook_cwd: nil, unset_env: [], on_worker_spawn: nil)
+    def initialize(adapter:, command:, repo_root:, host:, port: nil, id: DEFAULT_ID, watch: nil, description: nil, meta: nil, artifact_report_path: nil, require_artifact_report: false, inbox_ttl: Inbox::DEFAULT_TTL, auto_stop: false, on_done: nil, launch_cwd: nil, child_cwd: nil, completion_notifier: nil, max_runtime_s: nil, lease_env: nil, on_worker_spawn: nil)
       @adapter = adapter
       @activity = ActivityTracker.new(transport: adapter.transport)
       @runtime_budget = RuntimeBudget.new(seconds: max_runtime_s) unless max_runtime_s.nil?
@@ -127,7 +127,7 @@ module Harnex
       @repo_root = repo_root
       @launch_cwd = File.expand_path(launch_cwd.to_s.empty? ? repo_root : launch_cwd)
       @child_cwd = child_cwd.to_s.empty? ? nil : File.expand_path(child_cwd)
-      @unset_env = unset_env.to_h { |name| [name, nil] }
+      @lease_env = lease_env
       @on_worker_spawn = on_worker_spawn
       @host = host
       @id = Harnex.normalize_id(id)
@@ -137,6 +137,7 @@ module Harnex
       @description = nil if @description.empty?
       @meta = meta
       configured_report_path = artifact_report_path.to_s
+      configured_report_path = configured_report_path.strip unless @lease_env
       @explicit_artifact_report = !configured_report_path.empty?
       @artifact_report_path = if @explicit_artifact_report
                                 File.expand_path(configured_report_path, repo_root)
@@ -182,8 +183,8 @@ module Harnex
         session_id: @session_id,
         receipt_path: @artifact_report_path,
         hook_command: on_done,
-        hook_cwd: hook_cwd || @child_cwd || (structured_transport? ? repo_root : Dir.pwd),
-        hook_env: @unset_env,
+        hook_cwd: (@child_cwd if @lease_env),
+        hook_env: @lease_env,
         owner_id: @meta.is_a?(Hash) ? @meta["orchestration_session_id"] : nil,
         started_at: @started_at,
         event_sink: ->(type, payload) { emit_event(type, **payload) }
@@ -854,7 +855,7 @@ module Harnex
     def git_activity_observed?(snapshot = nil)
       return false if @git_start[:sha].to_s.empty?
 
-      snapshot ||= Harnex.git_capture_end(git_observation_root, @git_start)
+      snapshot ||= Harnex.git_capture_end(git_observation_root, @git_start, env: @lease_env)
       snapshot[:commits].to_i.positive? || Array(snapshot[:changed_paths]).any? ||
         (!snapshot[:sha].to_s.empty? && snapshot[:sha].to_s != @git_start[:sha].to_s)
     end
@@ -1258,14 +1259,14 @@ module Harnex
       after = before && observed_git_head
       return if after.nil? || after == before
 
-      shas = Harnex.git_output(git_observation_root, "rev-list", "--max-count=100", "#{before}..#{after}").split
+      shas = Harnex.git_output(git_observation_root, "rev-list", "--max-count=100", "#{before}..#{after}", env: @lease_env).split
       emit_event("worker_commits", shas: shas) unless shas.empty?
     rescue StandardError
       nil
     end
 
     def observed_git_head
-      Harnex.git_output(git_observation_root, "rev-parse", "HEAD")
+      Harnex.git_output(git_observation_root, "rev-parse", "HEAD", env: @lease_env)
     rescue StandardError
       nil
     end
@@ -1370,7 +1371,8 @@ module Harnex
         env["HARNEX_ARTIFACT_REPORT_REQUIRED"] = "1" if require_artifact_report
       end
       env["HARNEX_SPAWNER_PANE"] = ENV["TMUX_PANE"] if ENV["TMUX_PANE"]
-      env.merge!(@unset_env).merge!(Harnex.checkout_git_env)
+      env.merge!(@lease_env) if @lease_env
+      env
     end
 
     def inject_sequence(steps)
@@ -1419,10 +1421,12 @@ module Harnex
     end
 
     def registry_payload
-      status_payload(include_input_state: false).merge(
+      payload = status_payload(include_input_state: false).merge(
         token: token,
         cwd: child_cwd || Dir.pwd
       )
+      payload[:dispatch_history_path] = dispatch_history_path if @lease_env || @lease_history_path
+      payload
     end
 
     def persist_registry
@@ -1763,7 +1767,8 @@ module Harnex
     def emit_git_start_event
       @git_start = Harnex.git_capture_start(
         git_observation_root,
-        exclude_paths: git_observation_excluded_paths
+        exclude_paths: git_observation_excluded_paths,
+        env: @lease_env
       )
       return if @git_start.empty?
 
@@ -1781,7 +1786,11 @@ module Harnex
 
       root_top = canonical_git_toplevel(repo_root)
       lane_top = child_cwd && canonical_git_toplevel(child_cwd)
-      @git_observation_root = lane_top && lane_top != root_top ? lane_top : repo_root
+      @git_observation_root = if @lease_env && child_cwd
+                                lane_top || child_cwd
+                              else
+                                lane_top && lane_top != root_top ? lane_top : repo_root
+                              end
     end
 
     def git_lane?
@@ -1789,7 +1798,7 @@ module Harnex
     end
 
     def canonical_git_toplevel(path)
-      top = DispatchHistory.git_toplevel(path.to_s)
+      top = DispatchHistory.git_toplevel(path.to_s, env: @lease_env)
       top && File.realpath(top)
     rescue StandardError
       nil
@@ -1798,13 +1807,13 @@ module Harnex
     def root_commit_sha
       return nil unless git_lane?
 
-      @root_commit_sha ||= Harnex.git_output(repo_root, "rev-parse", "HEAD")
+      @root_commit_sha ||= Harnex.git_output(repo_root, "rev-parse", "HEAD", env: @lease_env)
     rescue StandardError
       nil
     end
 
     def git_observation_excluded_paths
-      git_root = DispatchHistory.find_git_root(git_observation_root)
+      git_root = DispatchHistory.find_git_root(git_observation_root, env: @lease_env)
       return [] unless git_root
 
       root = File.expand_path(git_root)
@@ -1821,7 +1830,7 @@ module Harnex
       @context_summary = normalized_context_summary(summary)
       emit_event("usage", **@usage_summary)
 
-      @git_end = Harnex.git_capture_end(git_observation_root, @git_start)
+      @git_end = Harnex.git_capture_end(git_observation_root, @git_start, env: @lease_env)
       root_commit_sha
       return if @git_end.empty?
 
@@ -2123,7 +2132,7 @@ module Harnex
       return write_observed_receipt! unless @explicit_artifact_report
 
       Leases.with_admission(artifact_report_path, artifact_claims_path, repo: repo_root) do |admission|
-        unless [artifact_report_path, artifact_claims_path].all? { |path| admission.physical(path) == path }
+        if admission.active? && ![artifact_report_path, artifact_claims_path].all? { |path| admission.physical(path) == path }
           raise Leases::Refused, "refused: receipt or claims path changed since launch"
         end
 
@@ -2170,7 +2179,7 @@ module Harnex
     def refresh_git_end_snapshot
       return @git_end = {} if @git_start[:sha].to_s.empty?
 
-      snapshot = Harnex.git_capture_end(git_observation_root, @git_start)
+      snapshot = Harnex.git_capture_end(git_observation_root, @git_start, env: @lease_env)
       @git_end = snapshot unless snapshot.empty?
       @git_end
     end
@@ -3009,30 +3018,35 @@ module Harnex
       return if @dispatch_start_recorded
 
       @dispatch_start_recorded = true
-      append_dispatch_history_record(DispatchHistory.build_start_record(self))
+      append_dispatch_history_record(DispatchHistory.build_start_record(self), label: "dispatch start record")
     rescue StandardError => e
       warn("harnex: failed to write dispatch start record: #{e.message}")
     end
 
-    def append_dispatch_history_record(record)
+    def append_dispatch_history_record(record, label: "dispatch history")
       path = dispatch_history_path
       Leases.with_admission(path, repo: repo_root) do |admission|
-        raise Leases::Refused, "refused: dispatch history path changed since launch" unless admission.physical(path) == path
+        if admission.active? && admission.physical(path) != path
+          raise Leases::Refused, "refused: dispatch history path changed since launch"
+        end
 
+        if @lease_env || @lease_history_path
+          record = record.merge(dispatch_history_path: path)
+        end
         DispatchHistory.append(path, record)
       end
     rescue StandardError => e
-      warn("harnex: failed to write dispatch history: #{e.message}")
+      warn("harnex: failed to write #{label}: #{e.message}")
     end
 
     # Keep both rows in the same stream. A sibling can use the main checkout
     # for attribution without permission to write its repo-local history.
     def dispatch_history_path
       @dispatch_history_path ||= begin
-        path = DispatchHistory.path_for(repo_root)
+        path = DispatchHistory.path_for(repo_root, env: @lease_env)
         Leases.with_admission(path, repo: repo_root) { |admission| admission.physical(path) }
       rescue Leases::Refused
-        DispatchHistory.global_path
+        @lease_history_path = DispatchHistory.global_path
       end
     end
 

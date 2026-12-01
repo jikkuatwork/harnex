@@ -16,12 +16,12 @@ module Harnex
       !key.to_s.strip.empty?
     end
 
-    def build(executable, extra_args = [])
-      executable = executable.to_s
-      adapter_class = registry[File.basename(executable)]
-      return adapter_class.new(extra_args, executable: executable) if adapter_class
+    def build(key, extra_args = [])
+      key_str = key.to_s
+      adapter_class = registry[key_str]
+      return adapter_class.new(extra_args) if adapter_class
 
-      Generic.new(executable, extra_args)
+      Generic.new(key_str, extra_args)
     end
 
     def registry

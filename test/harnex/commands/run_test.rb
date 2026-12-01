@@ -787,7 +787,7 @@ class RunnerTest < Minitest::Test
     assert_match(/--allow-live-parent/, Harnex::Runner.usage)
   end
 
-  def test_resolve_artifact_report_expands_path_without_creating_parent
+  def test_resolve_artifact_report_expands_path_and_creates_parent
     Dir.mktmpdir("harnex-artifact-report-repo") do |repo|
       runner = Harnex::Runner.new(["pi", "--artifact-report", "reports/worker.json"])
       runner.send(:extract_wrapper_options, ["pi", "--artifact-report", "reports/worker.json"])
@@ -795,7 +795,7 @@ class RunnerTest < Minitest::Test
       path = runner.send(:resolve_artifact_report, repo)
 
       assert_equal File.join(repo, "reports", "worker.json"), path
-      refute_path_exists File.join(repo, "reports")
+      assert_path_exists File.join(repo, "reports")
     end
   end
 
@@ -1361,16 +1361,12 @@ class RunnerTest < Minitest::Test
       write_live_completion_pi_stub(File.join(bin_dir, "pi"))
       id = "on-done-live-#{$$}-#{rand(1_000_000)}"
       sentinel = File.join(repo, "hook-sentinel.txt")
-      worker = File.join(repo, "worker")
-      FileUtils.mkdir_p(File.join(repo, ".harnex"))
-      FileUtils.mkdir_p(worker)
-      File.write(File.join(repo, ".harnex", "config.json"), JSON.generate(leases: [{ file: "absent.lease", exempt_env: "HARNEX_HOOK_TEST_EXEMPT" }]))
-      hook = "printf '%s %s %s %s\\n' \"$HARNEX_ID\" \"$HARNEX_OUTCOME\" \"$(pwd -P)\" \"${HARNEX_HOOK_TEST_EXEMPT-unset}\" > #{Shellwords.shellescape(sentinel)}"
-      env = { "PATH" => "#{bin_dir}#{File::PATH_SEPARATOR}#{ENV.fetch('PATH', '')}", "HARNEX_HOOK_TEST_EXEMPT" => repo }
+      hook = "printf '%s %s\\n' \"$HARNEX_ID\" \"$HARNEX_OUTCOME\" > #{Shellwords.shellescape(sentinel)}"
+      env = { "PATH" => "#{bin_dir}#{File::PATH_SEPARATOR}#{ENV.fetch('PATH', '')}" }
 
       stdout, stderr, status = Open3.capture3(
         env, Gem.ruby, "-I#{File.expand_path('../../../lib', __dir__)}",
-        File.expand_path("../../../bin/harnex", __dir__), "run", "pi", "--detach", "--cwd", worker, "--root", repo,
+        File.expand_path("../../../bin/harnex", __dir__), "run", "pi", "--detach",
         "--id", id, "--context", "complete and remain alive", "--on-done", hook, chdir: repo
       )
       assert status.success?, stderr
@@ -1380,7 +1376,7 @@ class RunnerTest < Minitest::Test
       registry = Harnex.read_registry(repo, id)
       refute_nil registry, "session should remain registered after task completion"
       assert Harnex.alive_pid?(registry.fetch("pid")), "wrapped worker should still be alive"
-      assert_equal "#{id} completed #{File.realpath(worker)} unset\n", File.read(sentinel)
+      assert_equal "#{id} completed\n", File.read(sentinel)
       assert_equal "completed", JSON.parse(File.read(marker)).fetch("outcome")
     ensure
       capture_io { Harnex::Stopper.new(["--id", id, "--repo", repo]).run } rescue nil if id
