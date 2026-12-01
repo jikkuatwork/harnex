@@ -260,9 +260,7 @@ module Harnex
     def main_root(path, common: common_dir(path))
       return nil unless common
 
-      return File.dirname(common) if File.basename(common) == ".git"
-
-      bare_main_worktree(path, common) || toplevel(path)
+      worktree_main(path, common)
     end
 
     def same_dir?(one, two)
@@ -276,18 +274,31 @@ module Harnex
       ok ? top : nil
     end
 
-    def bare_main_worktree(path, common)
-      list, _err, ok = git(path, "worktree", "list", "--porcelain")
+    def worktree_main(path, common)
+      list, _err, ok = git(path, "worktree", "list", "--porcelain", "-z")
       return nil unless ok
 
-      entries = list.split(/\n{2,}/).map do |block|
-        block.lines.to_h { |line| line.chomp.split(" ", 2).then { |key, value| [key, value.to_s] } }
+      entries = list.split("\0\0").map do |block|
+        block.split("\0").to_h { |line| line.split(" ", 2).then { |key, value| [key, value] } }
       end
-      return nil unless entries.first&.key?("bare")
+      primary = entries.first
+      return nil unless primary
+      unless primary.key?("bare")
+        listed = primary.fetch("worktree")
+        return listed if File.exist?(File.join(listed, ".git"))
+
+        # Git can list the metadata directory instead for --separate-git-dir.
+        # From the primary itself we know the checkout; from a linked tree
+        # Git needs core.worktree to identify it. Do not guess from the link.
+        local, _err, ok = git(path, "rev-parse", "--absolute-git-dir")
+        return toplevel(path) if ok && same_dir?(local, common)
+
+        return toplevel(common)
+      end
 
       head, _err, ok = git(common, "symbolic-ref", "-q", "HEAD")
       main = ok && entries.find { |entry| entry["branch"] == head && File.directory?(entry["worktree"].to_s) }
-      main ? main["worktree"] : nil
+      main ? main["worktree"] : toplevel(path)
     end
 
     def head_sha(dir)

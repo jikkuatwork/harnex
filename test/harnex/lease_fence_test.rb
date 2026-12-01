@@ -37,9 +37,9 @@ class LeaseFenceTest < Minitest::Test
     Dir.mkdir(nested)
     exclude = File.join(@repo, ".git", "info", "exclude")
     before = File.read(exclude)
-    assert_refused cli("delegate", "--cwd", nested, "Task")
-    assert_refused cli("run", "pi", "--tmux", "--cwd", nested, "--root", @tmp)
-    assert_refused cli("ask", "--cwd", nested, "Question")
+    assert_refused cli("delegate", "--cwd", nested, "Task"), pid: Process.pid
+    assert_refused cli("run", "pi", "--tmux", "--cwd", nested, "--root", @tmp), pid: Process.pid
+    assert_refused cli("ask", "--cwd", nested, "Question"), pid: Process.pid
     assert_equal before, File.read(exclude)
     assert_no_launch
   end
@@ -132,6 +132,31 @@ class LeaseFenceTest < Minitest::Test
     assert_no_launch
   end
 
+  def test_broken_linked_git_marker_without_a_local_config_fails_closed
+    side = argument_sibling
+    refute_path_exists File.join(side, ".harnex", "config.json")
+    File.write(File.join(side, ".git"), "gitdir: #{@tmp}/missing\n")
+    out, err, status = cli("run", "pi", "--cwd", side)
+    refute status.success?
+    assert_empty out
+    assert_includes err, "cannot establish owning Git repository"
+    assert_no_launch
+  end
+
+  def test_separate_git_directory_finds_the_primary_checkout_from_a_linked_tree
+    metadata = File.join(@tmp, "metadata")
+    git("init", "-q", "--separate-git-dir", metadata)
+    side = argument_sibling
+    @lease = File.join(metadata, File.basename(@lease))
+    refute_path_exists File.join(side, ".harnex", "config.json")
+    git("config", "core.worktree", @repo)
+    assert_equal @repo, Harnex::Lanes.main_root(side)
+    lease(checkout: side)
+    assert_refused cli("run", "pi", "--cwd", side), checkout: side
+    lease(checkout: @repo)
+    assert_can_run(cwd: side)
+  end
+
   def test_adapter_project_dir_is_a_target_even_with_explicit_cwd_and_root
     lease(checkout: @repo)
     caller = File.join(@tmp, "caller")
@@ -196,7 +221,7 @@ class LeaseFenceTest < Minitest::Test
       out, err, status = cli("run", Gem.ruby, "--tmux", "--cwd", sibling, "--", "--cd=#{@repo}")
       refute status.success?
       assert_empty out
-      assert_equal "harnex: refused: #{@repo} is leased (lock #{File.basename(lock)} held); argument \"--cd=#{@repo}\" targets this checkout\n", err
+      assert_equal "harnex: refused: #{@repo} is leased (lock #{File.basename(lock)} held); holder unknown; argument \"--cd=#{@repo}\" targets this checkout\n", err
     end
     assert_no_launch
   end
@@ -443,11 +468,49 @@ class LeaseFenceTest < Minitest::Test
       out, err, status = cli("land", "landing", cwd: side)
       assert_empty out
       refute status.success?
-      assert_includes err, "#{@repo} is leased (lock #{File.basename(lock)} held)"
+      assert_includes err, "#{@repo} is leased (lock #{File.basename(lock)} held); holder PID #{Process.pid}"
       out, err, status = cli("land", "landing", cwd: side, env: { EXEMPT_ENV => @repo })
       assert status.success?, out + err
       assert_path_exists File.join(@repo, "uncommitted.txt")
       refute_path_exists side
+    end
+  end
+
+  def test_unreadable_lease_does_not_exempt_land_even_with_matching_env
+    lock = configure_lock
+    side, record = prepare_land(@repo)
+    before = File.read(record)
+    File.write(@lease, "broken")
+    env = { EXEMPT_ENV => @repo }
+    assert_refused cli("land", "landing", cwd: side, env: env), unreadable: true
+    File.open(lock, "w") do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      out, err, status = cli("land", "landing", cwd: side, env: env)
+      refute status.success?
+      assert_empty out
+      assert_includes err, "lock #{File.basename(lock)} held); holder unknown"
+    end
+    assert_equal before, File.read(record)
+    assert_path_exists File.join(side, "uncommitted.txt")
+  end
+
+  def test_shared_lock_exempts_its_live_holder_in_either_declaration_order
+    lock = configure_lock
+    side = argument_sibling
+    live = { file: File.basename(@lease), lock: File.basename(lock), exempt_env: EXEMPT_ENV }
+    inactive = { file: "inactive.lease", lock: File.basename(lock) }
+    dead = Process.spawn(Gem.ruby, "-e", "exit")
+    Process.wait(dead)
+    File.write(File.join(File.dirname(@lease), inactive[:file]), JSON.generate(checkout: @repo, pid: dead))
+    lease(checkout: @repo, pid: Process.pid)
+    File.open(lock, "w") do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      [[live, inactive], [inactive, live]].each do |entries|
+        config(leases: entries)
+        ENV.stub(:[], ->(name) { @repo if name == EXEMPT_ENV }) do
+          Harnex::Leases.with_admission(merges: [[@repo, side]]) { |admission| refute admission.locked? }
+        end
+      end
     end
   end
 
@@ -568,7 +631,7 @@ class LeaseFenceTest < Minitest::Test
       out, err, status = cli("run", "pi", "--cwd", side)
       refute status.success?
       assert_empty out
-      assert_includes err, "#{side} is leased (lock #{File.basename(lock)} held)"
+      assert_includes err, "#{side} is leased (lock #{File.basename(lock)} held); holder unknown"
       assert_no_launch
       assert_can_run
     end
@@ -706,9 +769,10 @@ class LeaseFenceTest < Minitest::Test
     Open3.capture3(@env.merge(env), *CLI, *args, chdir: cwd, stdin_data: stdin_data)
   end
 
-  def refusal(checkout: @repo, unreadable: false)
+  def refusal(checkout: @repo, unreadable: false, pid: nil)
     file = File.basename(@lease) + (unreadable ? " is unreadable" : "")
-    "harnex: refused: #{checkout} is leased (#{file}); launch from another worktree or pass a cwd outside it"
+    holder = pid ? "holder PID #{pid}" : "holder unknown"
+    "harnex: refused: #{checkout} is leased (#{file}); #{holder}; launch from another worktree or pass a cwd outside it"
   end
 
   def assert_refused((out, err, status), argument: nil, **options)

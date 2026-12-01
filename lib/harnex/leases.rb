@@ -133,44 +133,56 @@ module Harnex
       context = candidates + contexts.flat_map { |path| admission.path_forms(path) }
       repos = repositories(context)
       declarations = repos.keys.to_h { |root| [root, Config.leases_at(root)] }
-      repos.each do |root, (common, main)|
+      leases = repos.flat_map do |root, (common, main)|
         entries = declarations.fetch(root)
-        next if entries.empty?
-        unless common
+        if !common && !entries.empty?
           raise Refused, "refused: #{one_line(root)}: lease files cannot be located (no Git common directory)"
         end
 
-        entries.each do |entry|
+        entries.map do |entry|
           admission.exempt_names << entry["exempt_env"] if entry.key?("exempt_env")
-          name = entry.fetch("file")
-          path = File.join(common, name)
-          if (lock = entry["lock"])
-            # The checkout field routes a lock, even if the PID is stale.
-            # When absent, the declaration's own checkout is the lock scope.
-            hint, = read_lease(path, main)
-            # A copy of the main declaration in a linked worktree does not
-            # make that sibling another implicit scope for the same lock.
-            main_declared = declarations.fetch(main).any? { |other| other["file"] == name && other["lock"] == lock }
-            scope = hint ? hint.fetch("checkout") : (main_declared ? main : root)
-            scope_forms = path_forms(scope)
-            if inside?(candidates, scope_forms)
-              # The holder already holds LOCK_EX. Skip this lock only if a
-              # live lease actually exempts every operation that touches it.
-              next if hint && !blocks?(entry, scope_forms, launches, lands) && live?(hint)
+          name, lock = entry.values_at("file", "lock")
+          # A copied declaration in a linked worktree keeps main's default scope.
+          main_declared = declarations.fetch(main).any? { |other| other.values_at("file", "lock") == [name, lock] }
+          [lock && File.join(common, lock), File.join(common, name), entry, main, main_declared ? main : root]
+        end
+      end.uniq
+      leases.group_by(&:first).each do |lock, group|
+        if lock
+          states = group.filter_map do |_, path, entry, main, default_scope|
+            hint, unreadable = read_lease(path, main)
+            scope = hint ? hint.fetch("checkout") : default_scope
+            forms = path_forms(scope)
+            next unless inside?(candidates, forms)
 
-              admission.lock!(File.join(common, lock), one_line(scope), detail: argument_detail(arguments, scope_forms))
-            end
+            active = hint && live?(hint)
+            exempt = active && !unreadable && !blocks?(entry, forms, launches, lands)
+            [scope, forms, active, exempt, hint]
           end
+          exempt_forms = states.select { |state| state[3] }.flat_map { |state| state[1] }
+          # A live, non-exempt declaration always vetoes the exemption. An
+          # inactive declaration sharing the holder's lock/scope does not.
+          blocking = states.find { |_, _, active, exempt, _| active && !exempt }
+          blocking ||= states.find { |_, forms, _, _, _| (forms & exempt_forms).empty? }
+          if blocking
+            scope, forms, active, _, hint = blocking
+            detail = owner_detail(active ? hint : nil) + argument_detail(arguments, forms)
+            admission.lock!(lock, one_line(scope), detail: detail)
+          end
+        end
 
+        # Read again under the shared lock, rather than relying on the routing
+        # hint (which the holder can replace before we acquire the lock).
+        group.each do |_, path, entry, main, _|
           document, unreadable = read_lease(path, main)
           next unless document && live?(document)
 
           checkout = document.fetch("checkout")
           checkout_forms = path_forms(checkout)
-          next unless blocks?(entry, checkout_forms, launches, lands)
+          next unless unreadable ? inside?(candidates, checkout_forms) : blocks?(entry, checkout_forms, launches, lands)
 
-          name += " is unreadable" if unreadable
-          raise Refused, "refused: #{one_line(checkout)} is leased (#{one_line(name)}); " \
+          name = File.basename(path) + (unreadable ? " is unreadable" : "")
+          raise Refused, "refused: #{one_line(checkout)} is leased (#{one_line(name)})#{owner_detail(document)}; " \
                          "launch from another worktree or pass a cwd outside it#{argument_detail(arguments, checkout_forms)}"
         end
       end
@@ -214,6 +226,11 @@ module Harnex
     def argument_detail(arguments, checkout_forms)
       match = arguments.find { |_argument, forms| inside?(forms, checkout_forms) }
       match ? "; argument #{match.first.inspect} targets this checkout" : ""
+    end
+
+    def owner_detail(document)
+      pid = document && document["pid"]
+      pid ? "; holder PID #{pid}" : "; holder unknown"
     end
 
     def read_lease(path, main)
@@ -270,7 +287,7 @@ module Harnex
         enclosing = []
         cursor = path
         loop do
-          if File.exist?(File.join(cursor, ".git")) || File.file?(File.join(cursor, Config::CONFIG_RELATIVE_PATH))
+          if git_marker?(cursor) || File.file?(File.join(cursor, Config::CONFIG_RELATIVE_PATH))
             enclosing << cursor
           end
           parent = File.dirname(cursor)
@@ -287,13 +304,21 @@ module Harnex
         common = Lanes.common_dir(root)
         # An invalid .git (including an empty directory) can send Git up to a
         # parent repo. Check the boundary even if a marker was present.
-        top = Lanes.toplevel(root) if common
+        top = common && Lanes.toplevel(root)
         common = nil unless top && physical_path(top) == root
-        main = Lanes.main_root(root, common: common) || root
+        main = common ? Lanes.main_root(root, common: common) : root
+        if (!common && git_marker?(root)) || !main || (common && !git_marker?(main))
+          raise Refused, "refused: #{one_line(root)}: lease files cannot be located (cannot establish owning Git repository)"
+        end
         main = File.realpath(main)
         repos[root] = [common, main]
         roots << main unless repos.key?(main)
       end
+    end
+
+    def git_marker?(path)
+      git = File.join(path, ".git")
+      File.exist?(git) || File.symlink?(git)
     end
 
     def path_forms(path)
