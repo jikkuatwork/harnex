@@ -104,6 +104,8 @@ module Harnex
       targets = targets.compact
       dirs = directories.map { |_, path, _| path }
       paths = (targets + merges.flatten + Array(repo) + dirs).compact.uniq
+      # Discovery follows symlinks best-effort. An unresolved path is an
+      # admission error only after we find a declaration.
       physical = paths.to_h { |path| [path, physical_path(path)] }
       env = checkout_env
       leases = declarations(paths + physical.values.compact, env)
@@ -167,7 +169,7 @@ module Harnex
     # Follow a usable linked-worktree marker to discover the primary config.
     def declarations(paths, env)
       ancestors = paths.flat_map do |path|
-        cursor = File.expand_path(path)
+        cursor = File.absolute_path(path)
         dirs = []
         loop do
           dirs << cursor
@@ -177,6 +179,8 @@ module Harnex
           cursor = parent
         end
         dirs
+      rescue SystemCallError, ArgumentError
+        []
       end.uniq
       common_dirs = {}
       mains = {}
@@ -362,13 +366,15 @@ module Harnex
     end
 
     def physical_path(path)
-      File.realpath(path)
-    rescue Errno::ENOENT, Errno::ENOTDIR
-      return if File.symlink?(path)
+      begin
+        File.realpath(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return if File.symlink?(path)
 
-      parent = File.dirname(path)
-      base = physical_path(parent) unless parent == path
-      File.expand_path(File.basename(path), base) if base
+        parent = File.dirname(path)
+        base = physical_path(parent) unless parent == path
+        File.absolute_path(File.basename(path), base) if base
+      end
     rescue SystemCallError, ArgumentError
       nil
     end

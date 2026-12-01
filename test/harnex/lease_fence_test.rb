@@ -106,6 +106,33 @@ class LeaseFenceTest < Minitest::Test
     refute_path_exists File.join(@state, "dispatch.jsonl")
   end
 
+  def test_run_consumes_handoff_environment_only_with_a_lease_declaration
+    env = { "HARNEX_LAUNCH_ADMISSION_FD" => "not an fd", "HARNEX_TMUX_ADMISSION_TOKEN" => "ambient token" }
+    probe = "require 'json'; puts JSON.generate(ENV.to_h.slice(*#{env.keys.inspect}))"
+
+    config(leases: [])
+    out, err, status = cli("run", Gem.ruby, "--cwd", @repo, "--", "-e", probe, env: env)
+    assert status.success?, out + err
+    assert_equal env, JSON.parse(out.lines.last)
+
+    config(leases: [{ file: File.basename(@lease) }])
+    out, err, status = cli("run", Gem.ruby, "--cwd", @repo, "--", "-e", probe, env: env)
+    assert status.success?, out + err
+    assert_empty JSON.parse(out.lines.last)
+  end
+
+  def test_missing_receipt_path_keeps_tilde_user_component_literal
+    report = "reports/~harnex_nonexistent_user/proof.json"
+    [[], [{ file: File.basename(@lease) }]].each do |leases|
+      config(leases: leases)
+      path = File.join(@repo, report)
+      out, err, status = cli("run", Gem.ruby, "--cwd", @repo, "--artifact-report", report, "--", "-e", "exit")
+      assert status.success?, out + err
+      assert_path_exists path
+      FileUtils.rm_rf(File.join(@repo, "reports"))
+    end
+  end
+
   def test_no_lease_accepts_non_git_broken_link_separate_git_and_bare_layouts
     config(leases: [])
     side = argument_sibling
@@ -409,6 +436,33 @@ class LeaseFenceTest < Minitest::Test
     assert_path_exists File.join(@tmp, "sibling", ".git")
     # Check the real Runner too: --root points at the leased checkout, but its pane does not.
     assert_can_run(cwd: File.join(@tmp, "sibling"), root: @repo)
+  ensure
+    lane = Harnex::Lanes.load(@repo, "sibling")
+    Harnex::Lanes.forget(lane) if lane
+  end
+
+  def test_delegate_does_not_refresh_the_leased_main_index_when_warning
+    config(leases: [{ file: File.basename(@lease) }], lanes: { worktree_path: "../{name}" })
+    lease(checkout: @repo)
+    tracked = File.join(@repo, "tracked")
+    File.write(tracked, "unchanged\n")
+    old = Time.at(1_600_000_000)
+    File.utime(old, old, tracked)
+    git("add", "tracked")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "track file")
+    File.utime(old + 10, old + 10, tracked) # Stale stat data, but unchanged content.
+    File.write(File.join(@repo, "dirty"), "untracked\n")
+    index = File.join(@repo, ".git", "index")
+    before = File.binread(index)
+
+    probe = File.join(@tmp, "probe.rb")
+    File.write(probe, 'puts %q({"ok":true})')
+    err = StringIO.new
+    delegate = Harnex::Delegate.new(%W[--cwd #{@repo} --no-wait --worktree sibling Task],
+                                   out: StringIO.new, err: err, harnex_command: [Gem.ruby, probe])
+    assert_equal 0, delegate.run, err.string
+    assert_includes err.string, "the main checkout has"
+    assert_equal before, File.binread(index), "git status refreshed the leased index"
   ensure
     lane = Harnex::Lanes.load(@repo, "sibling")
     Harnex::Lanes.forget(lane) if lane

@@ -16,7 +16,14 @@ module Harnex
       # repo already has a local stream. Only explicitly routed rows in
       # global history may compete with local rows (not legacy mirrors).
       history_paths(root).each_with_index do |path, index|
-        summary, history = scan_dispatch_path(path, normalized_id, root: root, routed_only: index.positive?)
+        supplemental = index.positive?
+        summary, history = begin
+          scan_dispatch_path(path, normalized_id, root: root, routed_only: supplemental)
+        rescue StandardError
+          raise unless supplemental
+
+          next
+        end
         latest_summary = summary if newer_summary?(summary, latest_summary)
         latest_history = history if newer_history?(history, latest_history)
       end
@@ -49,9 +56,14 @@ module Harnex
     end
 
     def history_paths(repo_root)
-      [DispatchHistory.path_for(repo_root), DispatchHistory.global_path].uniq.select { |path| File.file?(path) }
+      paths = []
+      local = DispatchHistory.path_for(repo_root)
+      paths << local if File.file?(local)
+      global = DispatchHistory.global_path
+      paths << global if global != local && File.file?(global)
+      paths
     rescue StandardError
-      []
+      paths
     end
 
     def scan_dispatch_path(path, id, root: nil, routed_only: false)

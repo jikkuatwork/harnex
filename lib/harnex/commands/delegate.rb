@@ -172,7 +172,7 @@ module Harnex
     end
 
     def warn_uncommitted(root, env: nil)
-      dirty = Lanes.dirty_paths(root, env: env)
+      dirty = Lanes.dirty_paths(root, env: env&.merge("GIT_OPTIONAL_LOCKS" => "0"))
       return if dirty.empty?
 
       @err.puts("harnex delegate: the main checkout has #{dirty.length} uncommitted change(s); " \

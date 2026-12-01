@@ -225,8 +225,6 @@ module Harnex
     end
 
     def run
-      launch_ack = Leases.take_admission_pipe
-      tmux_token = ENV.delete(TMUX_ADMISSION_ENV)
       cli_name, child_args = extract_wrapper_options(@argv)
       if @options[:help]
         puts self.class.usage
@@ -249,8 +247,12 @@ module Harnex
       repo_root = resolve_run_root(cli_name, child_args)
       child_args = check_checkout_lease!(cli_name, child_args, repo_root)
       repo_root = @lease_admission.physical(repo_root)
-      launch_ack&.close
-      acknowledge_tmux_admission(tmux_token) if tmux_token
+      if @lease_admission.active?
+        launch_ack = Leases.take_admission_pipe
+        launch_ack&.close
+        tmux_token = ENV.delete(TMUX_ADMISSION_ENV)
+        acknowledge_tmux_admission(tmux_token) if tmux_token
+      end
       validate_repo_phase_policy!(repo_root)
       @options[:artifact_report] = resolve_artifact_report(repo_root)
       @options[:id] ||= Harnex.generate_id(repo_root)

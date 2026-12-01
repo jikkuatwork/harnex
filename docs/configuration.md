@@ -161,8 +161,8 @@ its lock. Without a `leases` declaration, there is no fence.
   admit each write under its state root.
 - Nested adapter verbs, arbitrary positional paths, shell commands and other
   sources of a tool's working directory are not interpreted by the fence.
-- Preflight admits output destinations by parent directory before launch; it
-  does not check each output file or re-admit cleanup.
+- Preflight checks the `--task-root` directory itself before launch; it does
+  not check each output file or re-admit cleanup.
 - Other Git layouts (including separate Git dirs and arbitrary bare repos)
   are unsupported under a declaration. Broken metadata can hide a declaration
   stored in another checkout; a Git marker alone is not a reason to refuse.
