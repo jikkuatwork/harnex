@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-01 | 11:40 PM | +0800
+
+Holm's parallel flights can fence their checkouts against stray lanes (#103).
+
 ### Added
 
 - **Checkout leases** (#103): opt-in fencing for `.git` checkouts with linked
