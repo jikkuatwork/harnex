@@ -1,12 +1,15 @@
 # Harnex State
 
-Updated: 2026-12-01 | 11:21 PM | +0800
+Updated: 2026-12-02 | 12:10 AM | +08
 
 Thin session handoff. History: `CHANGELOG.md`; release evidence:
 `koder/releases/`; implementation detail: linked issues/plans.
 
 ## Past
 
+- **0.31.0 published** (2026-12-01), #103 opt-in checkout leases for Holm's parallel flights:
+  lease-fence-r3 merged (`acb6219`) after three astra FAIL rounds and the owner-approved fix
+  round (`37466f8`); site generation 9, CLI help now shows `~`. Record: `koder/releases/0.31.0.md`.
 - **Latest session: the site footer drops its "A Holm app" badge** (`6bd4262`); rebuilt
   and deployed (harnex.zyt.app generation 8, verified live). Logged #102 (`10cde05`; that
   commit also carries 14 lease-fence dispatch rows, since `.harnex/` is gitignored and the
@@ -27,16 +30,11 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 
 ## Present
 
-- **Local = public = 0.30.2** (RubyGems, tag `v0.30.2`, https://harnex.zyt.app), installed
-  on Holm's VM and M4 host.
-- **Checkout lease fence (#103):** `lease-fence-r3` fixes the four 0.31.0
-  release-gate findings; all four regressions went red then green. Linux
-  `rake test`: 924 runs, 5,480 assertions, no failures or errors, one skip.
-  Local only; [CHANGELOG.md](../CHANGELOG.md) records the hostile-setup limits.
-- **Site CLI docs leak the builder's paths:** `site/build.rb` renders `harnex mcp` help
-  (expanded `~/.pi/agent/mcp.json`) and `harnex preflight --task-root` (`Dir.tmpdir`, from
-  `lib/harnex/commands/preflight.rb:57`) with machine paths — this VM's now, a Mac's
-  before. Not logged as an issue yet.
+- **Local = public = 0.31.0** (RubyGems, tag `v0.31.0`, https://harnex.zyt.app), installed
+  on Holm's VM; the M4 host still runs 0.30.2.
+- **Leases unseen by Holm's flights:** Holm declares `holm-flight.json`/`holm-flight-run.json`,
+  but its Plan 1735 flights write them per worktree Git dir, not the common dir; the fence is
+  inert there until Holm moves the markers or the declaration learns per-worktree files.
 - **macOS works from 0.30.2** (#99). The suite still has 19 macOS-only failures, all test
   portability (`/var` vs `/private/var`, `/proc`): #100.
 - **Publishing over non-interactive ssh:** run `bin/gem-push` inside `zsh -ic`.
@@ -69,20 +67,19 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 
 ## Future (suggested order)
 
-1. Re-review the 0.31.0 release gate on `lease-fence-r3`; no release was made.
+1. Lease markers per worktree Git dir (see Present), with Holm #1635.
 2. **#101** (`lanes` lists every past ask, 54 KB per look) and **#102** (a follow-up to a
    read-only lane fails once `land` removed its worktree) — fresh friction from Holm.
 3. **#100:** make the suite green on macOS.
-4. **Site path leak:** render `~`/tmp-dir placeholders in the CLI docs, rebuild, deploy.
-5. #92's optional ask: refuse a direct `send` to a lane another session owns.
-6. **#86 slice 3 rest:** automatic capacity retry/fallback for `delegate` and `run`
+4. #92's optional ask: refuse a direct `send` to a lane another session owns.
+5. **#86 slice 3 rest:** automatic capacity retry/fallback for `delegate` and `run`
    (with #59/#82).
-7. **Eval follow-ups:** an Opus-supervisor round; worktree bootstrap for repos that need
+6. **Eval follow-ups:** an Opus-supervisor round; worktree bootstrap for repos that need
    `.env` or dependencies; rerun `evals/agents/run` after any agent-facing change.
-8. **Site follow-ups:** Safari, Firefox, installed on a phone; the link preview in a real
+7. **Site follow-ups:** Safari, Firefox, installed on a phone; the link preview in a real
    unfurler (Slack, X, iMessage).
-9. **#97 remote host lanes** (`--on HOST`, MCP `host`, `fetch`/`land` round-trip; pairs
+8. **#97 remote host lanes** (`--on HOST`, MCP `host`, `fetch`/`land` round-trip; pairs
    with #95 lane caps). **#98 first:** over non-interactive ssh the second lane dies with
    `duplicate session: harnex` (`run.rb` picks new-window by `$TMUX` alone).
-10. **#96 dispatch work-item metadata flags** — a downstream process review waits on it.
-11. #41 Slice C (`docs/public_api.md`), #78 pane time markers, #17, #16 (macOS), #59.
+9. **#96 dispatch work-item metadata flags** — a downstream process review waits on it.
+10. #41 Slice C (`docs/public_api.md`), #78 pane time markers, #17, #16 (macOS), #59.
