@@ -1,6 +1,6 @@
 # Harnex State
 
-Updated: 2026-11-30 | 09:31 PM | IST
+Updated: 2026-12-01 | 11:21 PM | +0800
 
 Thin session handoff. History: `CHANGELOG.md`; release evidence:
 `koder/releases/`; implementation detail: linked issues/plans.
@@ -28,18 +28,17 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 ## Present
 
 - **Local = public = 0.30.2** (RubyGems, tag `v0.30.2`, https://harnex.zyt.app), installed
-  on Holm's VM and M4 host. `main` is ahead of `origin` (#101, #102, footer, this state);
-  not pushed.
-- **Unlanded branch `lease-fence`** (worktree `../harnex-lease-fence`, clean, 6 commits
-  ahead of `main`): checkout leases — new lanes are fenced and `land` checks leases;
-  directory arguments are fenced across all worker adapters. Its lanes were accepted on
-  2026-11-29, but it has no issue or CHANGELOG entry and has not been reviewed here.
+  on Holm's VM and M4 host.
+- **Checkout lease fence (#103):** `lease-fence-r3` fixes the four 0.31.0
+  release-gate findings; all four regressions went red then green. Linux
+  `rake test`: 924 runs, 5,480 assertions, no failures or errors, one skip.
+  Local only; [CHANGELOG.md](../CHANGELOG.md) records the hostile-setup limits.
 - **Site CLI docs leak the builder's paths:** `site/build.rb` renders `harnex mcp` help
   (expanded `~/.pi/agent/mcp.json`) and `harnex preflight --task-root` (`Dir.tmpdir`, from
   `lib/harnex/commands/preflight.rb:57`) with machine paths — this VM's now, a Mac's
   before. Not logged as an issue yet.
 - **macOS works from 0.30.2** (#99). The suite still has 19 macOS-only failures, all test
-  portability (`/var` vs `/private/var`, `/proc`): #100. Linux: 861 runs, 0 failures.
+  portability (`/var` vs `/private/var`, `/proc`): #100.
 - **Publishing over non-interactive ssh:** run `bin/gem-push` inside `zsh -ic`.
   `GEM_HOST_API_KEY` and `~/commands/otp` load only in interactive shells; without them it
   fails with `otp: command not found`, then a 401.
@@ -70,8 +69,7 @@ Thin session handoff. History: `CHANGELOG.md`; release evidence:
 
 ## Future (suggested order)
 
-1. **Review and land `lease-fence`**; give it an issue and a CHANGELOG entry, then decide
-   whether it ships as 0.31.0.
+1. Re-review the 0.31.0 release gate on `lease-fence-r3`; no release was made.
 2. **#101** (`lanes` lists every past ask, 54 KB per look) and **#102** (a follow-up to a
    read-only lane fails once `land` removed its worktree) — fresh friction from Holm.
 3. **#100:** make the suite green on macOS.

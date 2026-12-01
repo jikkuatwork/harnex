@@ -238,22 +238,24 @@ module Harnex
 
     # ---- git ---------------------------------------------------------------
 
-    def git(dir, *args)
-      out, err, status = Open3.capture3("git", "-C", dir.to_s, *args)
+    def git(dir, *args, env: nil)
+      out, err, status = Open3.capture3(*(env ? [env] : []), "git", "-C", dir.to_s, *args)
       [out.strip, err.strip, status.success?]
+    rescue SystemCallError => e
+      ["", e.message, false]
     end
 
     # The main checkout of the repo that contains `path` (also from inside one
     # of its worktrees), or nil outside git. In a bare layout (`repo/.bare`
     # plus sibling worktrees, #89) it is the worktree on the bare repo's HEAD
     # branch, so every worktree of the repo shares one lane namespace.
-    def main_root(path)
-      common, _err, ok = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    def main_root(path, env: nil)
+      common, _err, ok = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", env: env)
       return nil unless ok
 
       return File.dirname(common) if File.basename(common) == ".git"
 
-      bare_main_worktree(path, common) || toplevel(path)
+      bare_main_worktree(path, common, env: env) || toplevel(path, env: env)
     end
 
     def same_dir?(one, two)
@@ -262,13 +264,13 @@ module Harnex
       File.expand_path(one.to_s) == File.expand_path(two.to_s)
     end
 
-    def toplevel(path)
-      top, _err, ok = git(path, "rev-parse", "--show-toplevel")
+    def toplevel(path, env: nil)
+      top, _err, ok = git(path, "rev-parse", "--show-toplevel", env: env)
       ok ? top : nil
     end
 
-    def bare_main_worktree(path, common)
-      list, _err, ok = git(path, "worktree", "list", "--porcelain")
+    def bare_main_worktree(path, common, env: nil)
+      list, _err, ok = git(path, "worktree", "list", "--porcelain", env: env)
       return nil unless ok
 
       entries = list.split(/\n{2,}/).map do |block|
@@ -276,18 +278,18 @@ module Harnex
       end
       return nil unless entries.first&.key?("bare")
 
-      head, _err, ok = git(common, "symbolic-ref", "-q", "HEAD")
+      head, _err, ok = git(common, "symbolic-ref", "-q", "HEAD", env: env)
       main = ok && entries.find { |entry| entry["branch"] == head && File.directory?(entry["worktree"].to_s) }
       main ? main["worktree"] : nil
     end
 
-    def head_sha(dir)
-      sha, _err, ok = git(dir, "rev-parse", "HEAD")
+    def head_sha(dir, env: nil)
+      sha, _err, ok = git(dir, "rev-parse", "HEAD", env: env)
       ok ? sha : nil
     end
 
-    def dirty_paths(dir)
-      out, _err, ok = git(dir, "status", "--porcelain")
+    def dirty_paths(dir, env: nil)
+      out, _err, ok = git(dir, "status", "--porcelain", env: env)
       ok ? out.lines.map { |line| line[3..].to_s.strip } : []
     end
 
@@ -295,8 +297,8 @@ module Harnex
     # unless the repo's .harnex/config.json `lanes` templates say otherwise
     # ({name}, {yyyy}, {mm}, {dd}; worktree_path is relative to the main
     # checkout, so "../{name}" puts lanes beside it).
-    def worktree_layout(root, name, now: Time.now)
-      templates = Config.load_repo(root).lanes || {}
+    def worktree_layout(root, name, now: Time.now, env: nil)
+      templates = Config.load_repo(root, env: env).lanes || {}
       fill = lambda do |template|
         template.gsub("{name}", name).gsub("{yyyy}", now.strftime("%Y")).gsub("{mm}", now.strftime("%m"))
                 .gsub("{dd}", now.strftime("%d"))
@@ -307,38 +309,40 @@ module Harnex
       raise OptionParser::InvalidArgument, "invalid config #{e.message}"
     end
 
-    def create_worktree(root, name)
-      Harnex.ensure_git_excluded(root)
-      worktree, branch = worktree_layout(root, name)
-      _out, _err, valid = git(root, "check-ref-format", "--branch", branch)
+    def create_worktree(root, name, layout: nil, admission: nil)
+      env = admission&.env
+      Harnex.ensure_git_excluded(root, env: env)
+      worktree, branch = layout || worktree_layout(root, name)
+      worktree = admission.physical(worktree) if admission
+      _out, _err, valid = git(root, "check-ref-format", "--branch", branch, env: env)
       raise OptionParser::InvalidArgument, "lanes.branch gives #{branch.inspect}, which is not a valid branch name" unless valid
 
-      _out, _err, exists = git(root, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}")
+      _out, _err, exists = git(root, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}", env: env)
       if exists || File.exist?(worktree)
         raise OptionParser::InvalidArgument,
               "branch #{branch} or #{relative(root, worktree)} already exists; `harnex discard #{name}` or pick another name"
       end
 
-      base = head_sha(root)
+      base = head_sha(root, env: env)
       raise OptionParser::InvalidArgument, "#{root} has no commits yet; commit once before using --worktree" unless base
 
-      _out, err, ok = git(root, "worktree", "add", "-q", "-b", branch, worktree, base)
+      _out, err, ok = git(root, "worktree", "add", "-q", "-b", branch, worktree, base, env: env)
       raise OptionParser::InvalidArgument, "git worktree add failed: #{err}" unless ok
 
       [worktree, branch, base]
     end
 
-    def remove_worktree(lane, force: false)
+    def remove_worktree(lane, force: false, env: nil)
       worktree = lane["worktree"]
       if worktree && File.directory?(worktree)
         args = ["worktree", "remove"]
         args << "--force" if force
-        _out, err, ok = git(lane["repo_root"], *args, worktree)
+        _out, err, ok = git(lane["repo_root"], *args, worktree, env: env)
         return [false, err] unless ok
       end
-      git(lane["repo_root"], "worktree", "prune")
+      git(lane["repo_root"], "worktree", "prune", env: env)
       branch = lane["branch"]
-      git(lane["repo_root"], "branch", force ? "-D" : "-d", branch) if branch
+      git(lane["repo_root"], "branch", force ? "-D" : "-d", branch, env: env) if branch
       [true, nil]
     end
 
@@ -348,17 +352,27 @@ module Harnex
       prune_closed
       return [] unless root
 
-      tidied = all.select { |lane| lane["repo_root"] == root && sweepable?(lane) }
-      tidied.each do |lane|
-        removed, = remove_worktree(lane)
-        next unless removed
+      all.filter_map do |lane|
+        next unless lane["repo_root"] == root && %w[done failed].include?(lane["state"]) && lane["branch"] && lane["base_sha"]
 
-        lane["state"] = "landed"
-        lane["landed_at"] = now
-        lane["landed_by"] = "merged outside harnex land"
-        save(lane)
+        worktree = lane["worktree"]
+        Leases.with_admission(*Array(worktree), repo: root) do |admission|
+          target = worktree ? lane.merge("worktree" => admission.physical(worktree)) : lane
+          next unless sweepable?(target, env: admission.env)
+
+          removed, = remove_worktree(target, env: admission.env)
+          next lane["name"] unless removed
+
+          lane["state"] = "landed"
+          lane["landed_at"] = now
+          lane["landed_by"] = "merged outside harnex land"
+          save(lane)
+          lane["name"]
+        end
+      rescue Leases::Refused, Config::ConfigError
+        # Cleanup is opportunistic. A leased sibling must not block a launch.
+        nil
       end
-      tidied.map { |lane| lane["name"] }
     end
 
     CLOSED_RETENTION_DAYS = 30
@@ -379,16 +393,16 @@ module Harnex
       end
     end
 
-    def sweepable?(lane)
+    def sweepable?(lane, env: nil)
       return false unless %w[done failed].include?(lane["state"]) && lane["branch"] && lane["base_sha"]
 
-      tip = head_sha(lane["worktree"] || lane["repo_root"])
-      branch_tip, _err, ok = git(lane["repo_root"], "rev-parse", "--verify", "--quiet", lane["branch"])
+      tip = head_sha(lane["worktree"] || lane["repo_root"], env: env)
+      branch_tip, _err, ok = git(lane["repo_root"], "rev-parse", "--verify", "--quiet", lane["branch"], env: env)
       return false unless ok && branch_tip != lane["base_sha"]
-      return false if lane["worktree"] && File.directory?(lane["worktree"]) && (dirty_paths(lane["worktree"]).any? || tip != branch_tip)
+      return false if lane["worktree"] && File.directory?(lane["worktree"]) && (dirty_paths(lane["worktree"], env: env).any? || tip != branch_tip)
       return false if live?(lane)
 
-      _out, _err, merged = git(lane["repo_root"], "merge-base", "--is-ancestor", lane["branch"], "HEAD")
+      _out, _err, merged = git(lane["repo_root"], "merge-base", "--is-ancestor", lane["branch"], "HEAD", env: env)
       merged
     end
 
@@ -427,7 +441,7 @@ module Harnex
     # turn's result and returns [turn, exit_code] (exit codes of wait --until
     # done); without, returns [launch_payload, 0]. A launch that fails before
     # any result (bad flag, busy id, no tmux) raises with harnex's message.
-    def launch(lane, harnex_command, context_args:, child_args: [], wait: true, timeout: DEFAULT_TIMEOUT, detach: false)
+    def launch(lane, harnex_command, context_args:, admission: nil, child_args: [], wait: true, timeout: DEFAULT_TIMEOUT, detach: false)
       before = lane.slice(*RELAUNCH_KEYS)
       lane["launched_at"] = now
       lane["state"] = "running"
@@ -437,14 +451,16 @@ module Harnex
 
       argv = harnex_command + ["run", "pi", "--id", lane["name"]]
       argv += detach ? ["--detach"] : ["--tmux", lane["name"]]
-      argv += ["--cwd", lane["cwd"], "--root", lane["run_root"], "--auto-stop", "--intent", lane["kind"],
+      cwd, root = lane.values_at("cwd", "run_root")
+      cwd, root = [cwd, root].map { |path| admission.physical(path) } if admission
+      argv += ["--cwd", cwd, "--root", root, "--auto-stop", "--intent", lane["kind"],
                "--phase", lane["phase"] || lane["kind"]]
       argv += context_args
       argv += ["--model", lane["requested_model"]] if lane["requested_model"]
       argv += ["--effort", lane["effort"]] if lane["effort"]
       argv += ["--wait-done"] + (timeout ? ["--wait-timeout", timeout.to_s] : []) if wait
       argv += ["--"] + child_args unless child_args.empty?
-      stdout, stderr, status = Open3.capture3(*argv)
+      stdout, stderr, status = admission ? admission.capture_run(argv) : Open3.capture3(*argv)
       payload = last_json(stdout)
       if payload.empty?
         # 124: the worker did not register in time and may still come up.

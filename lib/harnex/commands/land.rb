@@ -50,7 +50,15 @@ module Harnex
         @out.puts "no finished worktree lanes to land (see `harnex lanes`)"
         return 0
       end
-      lanes.map { |lane| @discard ? discard(lane) : land(lane) }.max
+      return lanes.map { |lane| discard(lane) }.max if @discard
+
+      targets = lanes.filter_map do |lane|
+        [lane.fetch("repo_root"), lane["worktree"]] if lane["branch"] && Lanes.open?(lane)
+      end
+      Leases.with_admission(merges: targets) do |admission|
+        @git_env = admission.env
+        lanes.map { |lane| land(lane, admission) }.max
+      end
     end
 
     private
@@ -67,26 +75,28 @@ module Harnex
       @discard ? "discard" : "land"
     end
 
-    def land(lane)
+    def land(lane, admission)
       name = lane["name"]
       return say(lane, "already landed") if lane["state"] == "landed"
       return refuse(lane, "it was discarded") if lane["state"] == "discarded"
       return refuse(lane, "it worked in place (no worktree); its changes are already in #{lane['cwd']}") unless lane["branch"]
       return refuse(lane, "it is still working; wait with `harnex result #{name}` or stop it with `harnex discard #{name}`") if Lanes.live?(lane)
 
-      root = lane["repo_root"]
+      root = admission.physical(lane.fetch("repo_root"))
+      worktree = admission.physical(lane["worktree"]) if lane["worktree"]
+      paths = lane.merge("repo_root" => root, "worktree" => worktree)
       if File.exist?(File.join(git_dir(root), "MERGE_HEAD"))
         conflicts = conflicted(root)
         return refuse(lane, "a merge is in progress in #{root}#{conflicts.empty? ? '' : " (conflicts: #{conflicts.join(', ')})"}; " \
                           "finish it with `git commit` (or `git merge --abort`), then run `harnex land #{name}` again")
       end
 
-      committed = commit_leftovers(lane)
-      target, = Lanes.git(root, "branch", "--show-current")
-      _out, _err, merged = Lanes.git(root, "merge-base", "--is-ancestor", lane["branch"], "HEAD")
+      committed = commit_leftovers(paths)
+      target, = git(root, "branch", "--show-current")
+      _out, _err, merged = git(root, "merge-base", "--is-ancestor", lane["branch"], "HEAD")
       unless merged
-        count, = Lanes.git(root, "rev-list", "--count", "HEAD..#{lane['branch']}")
-        _out, err, ok = Lanes.git(root, "merge", "--no-edit", lane["branch"])
+        count, = git(root, "rev-list", "--count", "HEAD..#{lane['branch']}")
+        _out, err, ok = git(root, "merge", "--no-edit", lane["branch"])
         unless ok
           conflicts = conflicted(root)
           return refuse(lane, "could not merge #{lane['branch']}: #{err.lines.last.to_s.strip}") if conflicts.empty?
@@ -97,7 +107,7 @@ module Harnex
         end
       end
 
-      removed, err = Lanes.remove_worktree(lane)
+      removed, err = Lanes.remove_worktree(paths, env: @git_env)
       return refuse(lane, "merged, but could not remove its worktree: #{err}") unless removed
 
       lane["state"] = "landed"
@@ -120,20 +130,24 @@ module Harnex
     end
 
     def commit_leftovers(lane)
-      return false unless lane["worktree"] && File.directory?(lane["worktree"]) && Lanes.dirty_paths(lane["worktree"]).any?
+      return false unless lane["worktree"] && File.directory?(lane["worktree"]) && Lanes.dirty_paths(lane["worktree"], env: @git_env).any?
 
-      Lanes.git(lane["worktree"], "add", "-A")
-      _out, _err, ok = Lanes.git(lane["worktree"], "commit", "-q", "-m", "harnex: uncommitted changes from lane #{lane['name']}")
+      git(lane["worktree"], "add", "-A")
+      _out, _err, ok = git(lane["worktree"], "commit", "-q", "-m", "harnex: uncommitted changes from lane #{lane['name']}")
       ok
     end
 
+    def git(dir, *args)
+      Lanes.git(dir, *args, env: @git_env)
+    end
+
     def git_dir(root)
-      dir, = Lanes.git(root, "rev-parse", "--absolute-git-dir")
+      dir, = git(root, "rev-parse", "--absolute-git-dir")
       dir
     end
 
     def conflicted(root)
-      out, = Lanes.git(root, "diff", "--name-only", "--diff-filter=U")
+      out, = git(root, "diff", "--name-only", "--diff-filter=U")
       out.lines.map(&:strip).reject(&:empty?)
     end
 

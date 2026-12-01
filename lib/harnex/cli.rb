@@ -1,5 +1,23 @@
 module Harnex
   class CLI
+    def self.main(argv)
+      new(argv).run
+    rescue Leases::Refused => e
+      # A refused launch is a tool error, not a worker that ran and failed.
+      warn "harnex: #{e.message}"
+      2
+    rescue OptionParser::ParseError => e
+      trace = ENV["HARNEX_TRACE"] == "1"
+      warn "harnex: #{e.message}"
+      warn "Try: harnex --help" unless trace
+      warn e.backtrace.join("\n") if trace
+      2
+    rescue StandardError => e
+      warn "harnex: #{e.message}"
+      warn e.backtrace.join("\n") if ENV["HARNEX_TRACE"] == "1"
+      1
+    end
+
     def initialize(argv)
       @argv = argv.dup
     end

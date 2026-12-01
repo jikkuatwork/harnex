@@ -43,6 +43,11 @@ module Harnex
         false
       end
 
+      def configure_version_probe(cwd:, env:)
+        @version_probe_cwd = cwd
+        @version_probe_env = env
+      end
+
       # Probes `<base_command.first> --version` with a short timeout and
       # memoizes the result for the adapter's lifetime. Returns nil when
       # the binary is missing, exits non-zero, or stalls past the timeout.
@@ -155,7 +160,9 @@ module Harnex
         return nil unless cli
 
         Timeout.timeout(AGENT_VERSION_TIMEOUT_SECONDS) do
-          stdout, status = Open3.capture2(cli, "--version", err: File::NULL, in: File::NULL)
+          options = { err: File::NULL, in: File::NULL }
+          options[:chdir] = @version_probe_cwd if @version_probe_cwd
+          stdout, status = Open3.capture2(*(@version_probe_env ? [@version_probe_env] : []), cli, "--version", **options)
           return nil unless status.success?
 
           stdout.to_s.lines.first&.strip

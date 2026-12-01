@@ -14,7 +14,7 @@ module Harnex
 
     def initialize(repo_root:, id:, session_id:, receipt_path:, hook_command: nil, owner_id: nil,
                    started_at: Time.now, clock: nil, event_sink: nil, spawn: nil,
-                   detach: nil, atomic_write: nil, remove: nil, stderr: $stderr)
+                   detach: nil, atomic_write: nil, remove: nil, stderr: $stderr, hook_cwd: nil, hook_env: nil)
       @repo_root = Harnex.canonical_repo_root(repo_root)
       @id = Harnex.normalize_id(id)
       @session_id = session_id.to_s
@@ -23,6 +23,8 @@ module Harnex
       @owner_id = nil if @owner_id.empty?
       @hook_command = hook_command.to_s
       @hook_command = nil if @hook_command.empty?
+      @hook_cwd = hook_cwd ? File.expand_path(hook_cwd) : @repo_root
+      @hook_env = hook_env
       @started_at = started_at
       @turn_started_at = started_at
       @clock = clock || -> { Time.now }
@@ -185,11 +187,17 @@ module Harnex
         "HARNEX_END_SHA" => payload[:end_sha].to_s,
         "HARNEX_ELAPSED_S" => payload.fetch(:elapsed_s).to_s
       }
-      pid = @spawn.call(env, @hook_command, {
-        chdir: @repo_root, in: File::NULL, out: @stderr, err: @stderr
-      })
+      pid = Leases.with_admission(@hook_cwd, repo: @repo_root) do |admission|
+        modifiers = @hook_env || admission.env || {}
+        @spawn.call(env.merge(modifiers), @hook_command, {
+          chdir: admission.physical(@hook_cwd), in: File::NULL, out: @stderr, err: @stderr
+        })
+      end
       @detach.call(pid)
       true
+    rescue Leases::Refused => e
+      report_error("completion hook #{e.message}", "hook", e)
+      false
     rescue StandardError => e
       report_error("completion hook launch failed", "hook", e)
       false

@@ -1,8 +1,35 @@
 require "json"
 
 require_relative "../test_helper"
+require "minitest/mock"
 
 class TerminalStatusTest < Minitest::Test
+  def test_local_status_survives_a_failing_global_stream
+    Dir.mktmpdir("harnex-terminal-global") do |repo|
+      init_git_repo(repo)
+      local = Harnex::DispatchHistory.path_for(repo)
+      global = File.join(repo, "global.jsonl")
+      Harnex::DispatchHistory.append(local, v2_end_row(id: "cx-local", repo: repo))
+      File.write(global, "")
+      resolve = -> { Harnex::TerminalStatus.resolve(id: "cx-local", repo_root: repo) }
+      expected = resolve.call
+      assert_equal "completed", expected.fetch("state")
+
+      read = Harnex::DispatchHistory.method(:each_record)
+      Harnex::DispatchHistory.stub(:global_path, global) do
+        Harnex::DispatchHistory.stub(:each_record, ->(path, &block) do
+          raise Errno::EACCES, path if path == global
+
+          read.call(path, &block)
+        end) do
+          assert_equal expected, resolve.call
+        end
+      end
+      Harnex::DispatchHistory.stub(:global_path, -> { raise IOError, "global stream unavailable" }) do
+        assert_equal expected, resolve.call
+      end
+    end
+  end
   def test_portable_history_keeps_terminal_status_repo_absolute
     Dir.mktmpdir("harnex-terminal-home") do |home|
       previous_home = ENV["HOME"]

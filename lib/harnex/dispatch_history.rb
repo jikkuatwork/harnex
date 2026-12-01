@@ -26,20 +26,20 @@ module Harnex
       File.join(STATE_DIR, "dispatch.jsonl")
     end
 
-    def path_for(start_path = Dir.pwd, global: false)
+    def path_for(start_path = Dir.pwd, global: false, env: nil)
       return global_path if global
 
-      repo_root = find_git_root(start_path)
+      repo_root = find_git_root(start_path, env: env)
       return global_path unless repo_root
 
       File.join(repo_root, ".harnex", "dispatch.jsonl")
     end
 
-    def find_git_root(start_path)
+    def find_git_root(start_path, env: nil)
       path = File.expand_path(start_path.to_s.empty? ? Dir.pwd : start_path)
       path = File.dirname(path) unless File.directory?(path)
 
-      git_root = git_toplevel(path)
+      git_root = git_toplevel(path, env: env)
       return git_root if git_root
 
       (MAX_REPO_WALK_LEVELS + 1).times do
@@ -54,8 +54,8 @@ module Harnex
       nil
     end
 
-    def git_toplevel(path)
-      output, status = Open3.capture2("git", "-C", path, "rev-parse", "--show-toplevel", err: File::NULL)
+    def git_toplevel(path, env: nil)
+      output, status = Open3.capture2(*(env ? [env] : []), "git", "-C", path, "rev-parse", "--show-toplevel", err: File::NULL)
       root = output.to_s.strip
       return root if status.success? && !root.empty?
 

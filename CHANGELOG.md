@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Checkout leases** (#103): opt-in fencing for `.git` checkouts with linked
+  sibling worktrees and `.bare` layouts. CLI and MCP refuse new workers and
+  restarts in a leased checkout, and only the holder can `land` into it. The
+  fence binds physical cwd and explicit directory options, strips only Git
+  checkout redirects and the holder exemption, and checks receipt/claims
+  destinations. Leased worktrees are skipped by cleanup and launch rollback;
+  sibling history is routed to one recorded stream outside the lease. No
+  applicable declaration means no behavior change. See [configuration](docs/configuration.md).
+
+**Known limits:** The fence guards against accidental lanes in a leased
+checkout, not hostile local setups. A pre-planted symlink at `.git/info/exclude`
+and a separate checkout pointing directly at the main checkout's `.git` are
+out of scope.
+
 ## [0.30.2] - 2026-11-21 | 02:00 AM | +0800
 
 First run on a Mac (Holm's M4 host): #99.
