@@ -8,8 +8,10 @@
   leases and admission locks. CLI and MCP refuse launches, including worker
   restarts, and merges that target a live leased checkout. Only `land` into
   the holder's own checkout can use the optional environment exemption,
-  which is stripped from workers. Completion hooks are checked separately
-  when they start.
+  which is stripped from workers. Harnex pins admitted directory arguments,
+  fences explicit receipt and claims destinations, and checks completion
+  hooks separately. Sibling lanes skip leased worktree cleanup and use the
+  global dispatch stream when their attribution checkout is leased.
 
 ## [0.30.2] - 2026-11-21 | 02:00 AM | +0800
 

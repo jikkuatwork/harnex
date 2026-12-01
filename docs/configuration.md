@@ -90,8 +90,9 @@ in the absolute Git common directory (`git rev-parse --git-common-dir`),
 which is shared by linked worktrees. Put the declaration in the main checkout
 so it also applies when launching from a linked worktree without its own
 config. Harnex verifies that Git identifies the declaring checkout as its own
-toplevel; a missing or mismatched Git common directory causes a refusal.
-Caller Git environment redirects do not change which repository is checked.
+toplevel; a Git marker without a discoverable owning repository causes a
+refusal even if there is no local lease declaration. Caller Git environment
+redirects are removed from discovery, workers, version probes, and hooks.
 
 The holder writes a JSON object such as `{"checkout":"/path/to/checkout","pid":1234}`.
 `checkout` must be absolute. The lease is live while its positive integer PID
@@ -108,7 +109,11 @@ uses the admitted physical paths to create worktrees and start panes or
 workers, so retargeting the original symlink cannot move the operation.
 For every adapter, Harnex also checks child arguments and option values
 (including `--option=value` and `-Cdirectory`) that name existing directories,
-not files, relative to the worker's cwd or expanded from `~`.
+not files. Relative directories follow cwd-changing options in order. Harnex
+passes the admitted physical paths or refuses an ambiguous binding.
+Explicit receipt and claims destinations are checked before launch. A sibling
+lane skips automatic cleanup of leased worktrees and uses the global dispatch
+stream (`harnex history --global`) if its attribution checkout is leased.
 Completion hooks use the worker directory, not the attribution root, and
 are checked again immediately before spawning. A refused hook is skipped
 and logged without changing the worker's result.
@@ -119,9 +124,10 @@ CLI and MCP share the checks. `reply` to a live worker, `send`, inspection,
 stopping, and `discard` are unchanged.
 
 Optional `exempt_env` must match `[A-Z_][A-Z0-9_]*`. If it resolves to the
-leased checkout, it permits only `land` **into that checkout**, not a merge
-into a nested repository or a launch. Harnex removes declared exemption
-variables from pane and worker environments, even when the lease is absent.
+leased checkout in a readable live lease, it permits only `land` **into that
+checkout**, not a merge into a nested repository or a launch. An unreadable
+lease never grants an exemption. Harnex removes declared exemption variables
+from pane and worker environments, even when the lease is absent.
 
 ### Coordinating admission with a lock
 
