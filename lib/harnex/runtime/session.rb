@@ -136,15 +136,16 @@ module Harnex
       @description = description.to_s.strip
       @description = nil if @description.empty?
       @meta = meta
-      configured_report_path = artifact_report_path.to_s.strip
-      @artifact_report_path = if configured_report_path.empty?
+      configured_report_path = artifact_report_path.to_s
+      @explicit_artifact_report = !configured_report_path.empty?
+      @artifact_report_path = if @explicit_artifact_report
+                                File.expand_path(configured_report_path, repo_root)
+                              else
                                 Harnex::ArtifactReport.default_path(
                                   repo_root: repo_root,
                                   id: @id,
                                   session_id: @session_id
                                 )
-                              else
-                                File.expand_path(configured_report_path, repo_root)
                               end
       @artifact_claims_path = Harnex::ArtifactReport.claims_path(@artifact_report_path)
       FileUtils.mkdir_p(File.dirname(@artifact_report_path))
@@ -1369,7 +1370,7 @@ module Harnex
         env["HARNEX_ARTIFACT_REPORT_REQUIRED"] = "1" if require_artifact_report
       end
       env["HARNEX_SPAWNER_PANE"] = ENV["TMUX_PANE"] if ENV["TMUX_PANE"]
-      env.merge!(@unset_env)
+      env.merge!(@unset_env).merge!(Harnex.checkout_git_env)
     end
 
     def inject_sequence(steps)
@@ -2119,6 +2120,18 @@ module Harnex
     end
 
     def persist_observed_receipt!
+      return write_observed_receipt! unless @explicit_artifact_report
+
+      Leases.with_admission(artifact_report_path, artifact_claims_path, repo: repo_root) do |admission|
+        unless [artifact_report_path, artifact_claims_path].all? { |path| admission.physical(path) == path }
+          raise Leases::Refused, "refused: receipt or claims path changed since launch"
+        end
+
+        write_observed_receipt!
+      end
+    end
+
+    def write_observed_receipt!
       refresh_git_end_snapshot
       load_artifact_claims
       successful = receipt_successful?
@@ -2996,22 +3009,31 @@ module Harnex
       return if @dispatch_start_recorded
 
       @dispatch_start_recorded = true
-      DispatchHistory.append(dispatch_history_path, DispatchHistory.build_start_record(self))
+      append_dispatch_history_record(DispatchHistory.build_start_record(self))
     rescue StandardError => e
       warn("harnex: failed to write dispatch start record: #{e.message}")
     end
 
     def append_dispatch_history_record(record)
-      DispatchHistory.append(dispatch_history_path, record)
+      path = dispatch_history_path
+      Leases.with_admission(path, repo: repo_root) do |admission|
+        raise Leases::Refused, "refused: dispatch history path changed since launch" unless admission.physical(path) == path
+
+        DispatchHistory.append(path, record)
+      end
     rescue StandardError => e
       warn("harnex: failed to write dispatch history: #{e.message}")
     end
 
-    # The only telemetry destination: the start row and the end row must land
-    # in the same file so readers can pair them. repo_root — not the launch
-    # cwd — is the root that registry and events paths already key off.
+    # Keep both rows in the same stream. A sibling can use the main checkout
+    # for attribution without permission to write its repo-local history.
     def dispatch_history_path
-      @dispatch_history_path ||= DispatchHistory.path_for(repo_root)
+      @dispatch_history_path ||= begin
+        path = DispatchHistory.path_for(repo_root)
+        Leases.with_admission(path, repo: repo_root) { |admission| admission.physical(path) }
+      rescue Leases::Refused
+        DispatchHistory.global_path
+      end
     end
 
     def normalized_usage_summary(summary)

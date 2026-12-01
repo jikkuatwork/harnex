@@ -369,17 +369,27 @@ module Harnex
       prune_closed
       return [] unless root
 
-      tidied = all.select { |lane| lane["repo_root"] == root && sweepable?(lane) }
-      tidied.each do |lane|
-        removed, = remove_worktree(lane)
-        next unless removed
+      all.filter_map do |lane|
+        next unless lane["repo_root"] == root && %w[done failed].include?(lane["state"]) && lane["branch"] && lane["base_sha"]
 
-        lane["state"] = "landed"
-        lane["landed_at"] = now
-        lane["landed_by"] = "merged outside harnex land"
-        save(lane)
+        worktree = lane["worktree"]
+        Leases.with_admission(*Array(worktree), repo: root) do |admission|
+          target = worktree ? lane.merge("worktree" => admission.physical(worktree)) : lane
+          next unless sweepable?(target)
+
+          removed, = remove_worktree(target)
+          next unless removed
+
+          lane["state"] = "landed"
+          lane["landed_at"] = now
+          lane["landed_by"] = "merged outside harnex land"
+          save(lane)
+          lane["name"]
+        end
+      rescue Leases::Refused, Config::ConfigError
+        # Cleanup is opportunistic. A leased sibling must not block a launch.
+        nil
       end
-      tidied.map { |lane| lane["name"] }
     end
 
     CLOSED_RETENTION_DAYS = 30

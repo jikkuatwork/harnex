@@ -55,7 +55,7 @@ module Harnex
     end
 
     def git_toplevel(path)
-      output, status = Open3.capture2("git", "-C", path, "rev-parse", "--show-toplevel", err: File::NULL)
+      output, status = Open3.capture2(Harnex.checkout_git_env, "git", "-C", path, "rev-parse", "--show-toplevel", err: File::NULL)
       root = output.to_s.strip
       return root if status.success? && !root.empty?
 

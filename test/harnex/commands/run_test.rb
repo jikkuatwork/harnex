@@ -787,7 +787,7 @@ class RunnerTest < Minitest::Test
     assert_match(/--allow-live-parent/, Harnex::Runner.usage)
   end
 
-  def test_resolve_artifact_report_expands_path_and_creates_parent
+  def test_resolve_artifact_report_expands_path_without_creating_parent
     Dir.mktmpdir("harnex-artifact-report-repo") do |repo|
       runner = Harnex::Runner.new(["pi", "--artifact-report", "reports/worker.json"])
       runner.send(:extract_wrapper_options, ["pi", "--artifact-report", "reports/worker.json"])
@@ -795,7 +795,7 @@ class RunnerTest < Minitest::Test
       path = runner.send(:resolve_artifact_report, repo)
 
       assert_equal File.join(repo, "reports", "worker.json"), path
-      assert_path_exists File.join(repo, "reports")
+      refute_path_exists File.join(repo, "reports")
     end
   end
 

@@ -254,7 +254,6 @@ module Harnex
       launch_ack&.close
       acknowledge_tmux_admission(tmux_token) if tmux_token
       validate_repo_phase_policy!(repo_root)
-      @options[:artifact_report] = resolve_artifact_report(repo_root)
       validate_unique_id!(repo_root)
       validate_live_parent_guard!(repo_root)
       adapter = Harnex.build_adapter(cli_name, effective_child_args)
@@ -507,8 +506,17 @@ module Harnex
       pane_cwd = @options[:cwd] || @launch_cwd
       worker_cwd = session_child_cwd || (adapter.transport == :stdio_jsonl_rpc ? repo_root : pane_cwd)
       argv = apply_context(child_args)
-      @lease_admission = Leases.admit!(pane_cwd, worker_cwd, repo: repo_root, argv: argv, argv_cwd: worker_cwd,
-                                      project_arg: adapter.project_argument(child_args), subcommand: adapter.subcommand_index(child_args))
+      report = resolve_artifact_report(repo_root)
+      claims = ArtifactReport.claims_path(report) if report
+      @lease_admission = Leases.admit!(*[pane_cwd, worker_cwd, report, claims].compact, repo: repo_root,
+                                      argv: argv, argv_cwd: worker_cwd, project_arg: adapter.project_argument(child_args),
+                                      subcommand: adapter.subcommand_index(child_args))
+      if report
+        @options[:artifact_report] = @lease_admission.physical(report)
+        unless @lease_admission.physical(claims) == ArtifactReport.claims_path(@options[:artifact_report])
+          raise Leases::Refused, "refused: receipt and claims paths cannot be bound as a pair"
+        end
+      end
       @pane_cwd = @lease_admission.physical(pane_cwd)
       @worker_cwd = @lease_admission.physical(worker_cwd)
       @hook_cwd = @lease_admission.project_cwd || @worker_cwd
@@ -1172,9 +1180,7 @@ module Harnex
       configured = @options[:artifact_report]
       return nil if configured.nil?
 
-      path = File.expand_path(configured, repo_root)
-      FileUtils.mkdir_p(File.dirname(path))
-      path
+      File.expand_path(configured, repo_root)
     end
 
     def default_inbox_ttl

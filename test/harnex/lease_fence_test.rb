@@ -111,6 +111,28 @@ class LeaseFenceTest < Minitest::Test
     assert_no_launch
   end
 
+  def test_workers_version_probes_and_completion_hooks_lose_git_redirects
+    lease(checkout: @repo)
+    side = argument_sibling
+    env = { "GIT_DIR" => File.join(@repo, ".git"), "GIT_WORK_TREE" => @repo,
+            "GIT_CONFIG_COUNT" => "1", "GIT_CONFIG_KEY_0" => "core.worktree", "GIT_CONFIG_VALUE_0" => @repo }
+    log = File.join(@tmp, "redirects")
+    executable = File.join(@tmp, "bin", "check-env")
+    File.write(executable, <<~RUBY)
+      #!#{Gem.ruby}
+      bad = #{env.keys.inspect}.select { |key| ENV.key?(key) }
+      File.open(#{log.inspect}, "a") { |io| io.puts(([ARGV.first || "worker"] + bad).join(" ")) }
+      puts "version 1.0" if ARGV.first == "--version"
+      exit(bad.empty? ? 0 : 1)
+    RUBY
+    File.chmod(0o755, executable)
+    hook = "#{Shellwords.escape(executable)} hook"
+    out, err, status = cli("run", executable, "--cwd", side, "--root", @repo, "--on-done", hook, env: env)
+    assert status.success?, out + err
+    assert eventually(3) { File.file?(log) && File.readlines(log).length >= 3 }
+    assert_equal %w[--version hook worker], File.readlines(log, chomp: true).sort
+  end
+
   def test_git_discovery_failure_refuses_a_checkout_with_declared_leases
     FileUtils.rm_rf(File.join(@repo, ".git"))
     out, err, status = cli("delegate", "--cwd", @repo, "Task")
@@ -282,6 +304,68 @@ class LeaseFenceTest < Minitest::Test
   ensure
     lane = Harnex::Lanes.load(@repo, "sibling")
     Harnex::Lanes.forget(lane) if lane
+  end
+
+  def test_sibling_delegate_skips_removing_a_leased_merged_worktree
+    leased = File.join(@tmp, "merged")
+    git("worktree", "add", "-qb", "harnex/merged", leased)
+    base = git("rev-parse", "HEAD").chomp
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "lane", dir: leased)
+    git("merge", "--ff-only", "harnex/merged")
+    lane = { "name" => "merged", "state" => "done", "repo_root" => @repo, "run_root" => @repo,
+             "base_sha" => base, "branch" => "harnex/merged", "worktree" => leased }
+    save = Harnex::Lanes.save(lane)
+    assert Harnex::Lanes.sweepable?(save)
+    lock = configure_lock
+    lease(checkout: leased, pid: Process.pid)
+    probe = File.join(@tmp, "probe.rb")
+    File.write(probe, 'puts %q({"ok":true})')
+    err = StringIO.new
+    delegate = Harnex::Delegate.new(%W[--cwd #{argument_sibling} --no-wait --name sweep-probe Task],
+                                   out: StringIO.new, err: err, harnex_command: [Gem.ruby, probe])
+    File.open(lock, "w") do |holder|
+      assert holder.flock(File::LOCK_EX | File::LOCK_NB)
+      assert_equal 0, delegate.run, err.string
+      assert_path_exists leased
+      assert_equal "done", Harnex::Lanes.load(@repo, "merged").fetch("state")
+    end
+    File.unlink(@lease)
+    assert_equal ["merged"], Harnex::Lanes.sweep_merged(@repo)
+    refute_path_exists leased
+  ensure
+    %w[merged sweep-probe].each do |name|
+      record = Harnex::Lanes.load(@repo, name)
+      Harnex::Lanes.forget(record) if record
+    end
+  end
+
+  def test_sibling_worker_routes_both_dispatch_rows_out_of_its_leased_attribution_root
+    side = argument_sibling
+    lease(checkout: @repo)
+    assert_can_run(cwd: side, root: @repo, probe: "abort unless ENV['HARNEX_SESSION_REPO_ROOT'] == #{@repo.inspect}")
+    refute_path_exists File.join(@repo, ".harnex", "dispatch.jsonl")
+    rows = File.readlines(File.join(@state, "dispatch.jsonl")).map { |line| JSON.parse(line) }
+    assert_equal %w[dispatch_start dispatch_end], rows.map { |row| row.fetch("record_type") }
+    assert_equal @repo, rows.first.fetch("repo_root")
+    assert_equal rows.first.fetch("session_id"), rows.last.fetch("session_id")
+  end
+
+  def test_run_admits_receipt_and_claims_before_creating_either
+    side = argument_sibling
+    lease(checkout: @repo)
+    first = File.join(@repo, "new", "receipt.json")
+    assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", side, "--artifact-report", first)
+    refute_path_exists File.dirname(first)
+
+    second = File.join(side, "receipt.json")
+    target = File.join(@repo, "claims.json")
+    File.write(target, "keep")
+    claims = Harnex::ArtifactReport.claims_path(second)
+    File.symlink(target, claims)
+    assert_refused cli("run", Gem.ruby, "--tmux", "--cwd", side, "--artifact-report", second)
+    refute_path_exists second
+    assert_equal "keep", File.read(target)
+    assert_no_launch
   end
 
   def test_tmux_and_its_inner_worker_use_the_admitted_physical_cwd

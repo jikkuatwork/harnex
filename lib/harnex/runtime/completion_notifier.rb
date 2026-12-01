@@ -189,7 +189,7 @@ module Harnex
       }
       pid = Leases.with_admission(@hook_cwd, repo: @repo_root) do |admission|
         stripped = admission.exempt_names.to_h { |name| [name, nil] }
-        @spawn.call(env.merge(@hook_env).merge(stripped), @hook_command, {
+        @spawn.call(env.merge(@hook_env).merge(stripped).merge(Harnex.checkout_git_env), @hook_command, {
           chdir: admission.physical(@hook_cwd), in: File::NULL, out: @stderr, err: @stderr
         })
       end

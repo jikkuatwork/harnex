@@ -185,7 +185,8 @@ module Harnex
         Timeout.timeout(AGENT_VERSION_TIMEOUT_SECONDS) do
           options = { err: File::NULL, in: File::NULL }
           options[:chdir] = @version_probe_cwd if @version_probe_cwd
-          stdout, status = Open3.capture2(@version_probe_env || {}, cli, "--version", **options)
+          env = (@version_probe_env || {}).merge(Harnex.checkout_git_env)
+          stdout, status = Open3.capture2(env, cli, "--version", **options)
           return nil unless status.success?
 
           stdout.to_s.lines.first&.strip
